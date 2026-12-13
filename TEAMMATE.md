@@ -64,6 +64,14 @@ gate        6 receipt     receipt payee and amount equal the intent, else flag
 
 The doer gets one more tool, `run_code`. When a step is easier as code than as clicks, the doer writes a short script and runs it. Good uses: calling a REST API listed in `SITES.md`, pulling a table of charges and matching receipts, adding up amounts, checking a date.
 
+**When to use it: look first, then script.** The doer does not run code blind. It observes the page (Notte observe plus a screenshot), and only when it can see the fields and knows the whole sequence does it write one script that does those steps in a row, such as filling five form fields and pressing Next. That replaces five model turns with one. The script drives the same Notte session, so the browser stays in the trace.
+
+- Not sure what the page holds, or the page just changed: go step by step, one click at a time.
+- Seen the page and the steps are obvious: one script.
+- The script names what it expects to find. If a field is missing, it stops at once and reports what it saw, and the doer goes back to step by step. It does not guess.
+- The script ends before any commit button. That click is always a single gated step.
+- After the script, take a fresh observation and screenshot and check every field holds what was meant.
+
 Every action, click or code, runs inside the same loop:
 
 ```
