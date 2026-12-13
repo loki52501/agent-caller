@@ -45,7 +45,7 @@ export type Generate = (args: {
 }) => Promise<{ text: string }>;
 
 const realGenerate: Generate = async ({ system, messages, tools }) => {
-  const r = await generateText({ model: model(), system, messages, tools, stopWhen: [stepCountIs(6)] });
+  const r = await generateText({ model: model("talk"), system, messages, tools, stopWhen: [stepCountIs(6)] });
   return { text: r.text };
 };
 

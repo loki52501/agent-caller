@@ -3,9 +3,12 @@
 import { createOpenAI } from "@ai-sdk/openai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { config } from "./config";
+import { modelFor, type Role } from "../agent/model-settings";
 
-export function model() {
-  const { provider, model: name } = config.llm;
+/** The model for a role. The owner can change each role's model in the console while the agent runs. */
+export function model(role: Role = "doer") {
+  const { provider } = config.llm;
+  const name = modelFor(role);
   if (provider === "anthropic") return createAnthropic()(name);
   if (provider === "openai") {
     const baseURL = process.env.LLM_BASE_URL;

@@ -15,7 +15,7 @@ const store = new PgStore();
 const memory = new PgMemory();
 
 const allowed = {
-  store: ["startRun", "finishRun", "latestRun", "recordStep", "spentTodayCents", "saveIntent", "saveDecision", "consumeApproval", "saveReceipt", "findReceipt", "checkPasscode", "lessonsFor"],
+  store: ["startRun", "finishRun", "latestRun", "recordStep", "spentTodayCents", "saveIntent", "saveDecision", "consumeApproval", "saveReceipt", "findReceipt", "checkPasscode", "lessonsFor", "setViewer"],
   memory: ["recall", "remember", "forget", "history", "appendTurn"],
 } as const;
 const targets = { store, memory } as unknown as Record<string, Record<string, (...a: unknown[]) => Promise<unknown>>>;

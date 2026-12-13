@@ -34,6 +34,7 @@ export class HttpStore implements Store {
   findReceipt = (runId: string) => this.call<Receipt | null>("store", "findReceipt", runId);
   checkPasscode = (userId: string, digits: string) => this.call<"ok" | "wrong" | "locked">("store", "checkPasscode", userId, digits);
   lessonsFor = (userId: string) => this.call<string[]>("store", "lessonsFor", userId);
+  setViewer = (runId: string, urls: { liveUrl?: string; replayUrl?: string }) => this.call<void>("store", "setViewer", runId, urls).catch(() => {});
 }
 
 export class HttpMemory implements Memory {

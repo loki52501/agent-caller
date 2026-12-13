@@ -52,6 +52,8 @@ await admin.query(`
   grant select, insert, update, delete on memories to agent_rw;
   grant select, insert on chat_turns to agent_rw;
   grant select, insert, update on bills to agent_rw;
+  grant select on settings to agent_rw;
+  grant update (viewer_url, replay_url) on runs to agent_rw;
   grant usage on all sequences in schema public to agent_rw;
   grant execute on function consume_approval(text, text), spent_today_cents(text),
     record_payment(text, text, text, text, text, integer), check_passcode(text, text) to agent_rw;

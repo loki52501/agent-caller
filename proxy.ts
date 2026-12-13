@@ -9,7 +9,9 @@ export function proxy(req: NextRequest) {
   const voiceWebhook = path.startsWith("/api/voice/") && Boolean(process.env.TWILIO_AUTH_TOKEN);
   // Registration is open to anyone holding a valid invite link; the invite token is checked on every request.
   const registration = path === "/register" || path.startsWith("/api/register");
-  if (!token || path.startsWith("/api/photon/") || path.startsWith("/api/primitive/") || voiceWebhook || registration) return NextResponse.next();
+  // The console has its own owner login, checked on every data request.
+  const consolePath = path === "/console" || path.startsWith("/api/console");
+  if (!token || path.startsWith("/api/photon/") || path.startsWith("/api/primitive/") || voiceWebhook || registration || consolePath) return NextResponse.next();
   if (req.nextUrl.searchParams.get("token") === token) {
     const res = NextResponse.redirect(new URL(path, req.url));
     res.cookies.set("app_token", token, { httpOnly: true, sameSite: "lax", secure: req.nextUrl.protocol === "https:" });

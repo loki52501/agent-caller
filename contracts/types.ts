@@ -85,6 +85,8 @@ export interface Store {
   checkPasscode(userId: string, digits: string): Promise<"ok" | "wrong" | "locked">;
   /** Lessons loaded into the doer's pre-flight. */
   lessonsFor(userId: string): Promise<string[]>;
+  /** Where the run's browser can be watched live, and replayed afterwards. Optional: a store may not keep it. */
+  setViewer?(runId: string, urls: { liveUrl?: string; replayUrl?: string }): Promise<void>;
 }
 
 export type Receipt = { receiptId: string; payee: string; amountCents: number };

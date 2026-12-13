@@ -79,6 +79,10 @@ export class PgStore implements Store {
     await this.pool.query("update bills set status = $2 where id = $1", [billId, status]);
   }
 
+  async setViewer(runId: string, urls: { liveUrl?: string; replayUrl?: string }) {
+    await this.pool.query("update runs set viewer_url = coalesce($2, viewer_url), replay_url = coalesce($3, replay_url) where id = $1", [runId, urls.liveUrl ?? null, urls.replayUrl ?? null]).catch(() => {});
+  }
+
   /** One line on the user's most recent run, for "how is it going?". */
   async latestRun(userId: string): Promise<string> {
     const r = await this.pool.query(
