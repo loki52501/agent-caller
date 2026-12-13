@@ -1,5 +1,6 @@
 // Run the doer on a workspace. Without --approve the gate's confirmer declines, so nothing is paid.
-//   npx tsx --env-file=.env scripts/doer.ts --workspace <dir> --instruction-file <file> [--approve] [--chat-sim | --chat-sim-wrong]
+//   npx tsx --env-file=.env scripts/doer.ts --workspace <dir> --instruction-file <file> [--approve | --bench-chat] [--chat-sim | --chat-sim-wrong]
+// --bench-chat asks Kai on BayChat before payments RULES.md says need approval, and reports to Kai at the end (bench mode).
 // --chat-sim answers a login request like a user would, from env SIM_USER and SIM_PASS (read once, never printed).
 // --steps-out <file> writes every recorded step as JSON.
 // --chat-sim-wrong answers with a wrong code three times.
@@ -7,9 +8,10 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { FakeConfirmer, MemoryStore } from "../contracts/fakes";
 import { runChore } from "../lib/agent/doer/run";
+import { ChatConfirmer, parseAskThresholdCents } from "../lib/trust/confirmers/chat";
 import { credentialBroker, setCredentialChannel } from "../lib/trust/credentials";
 
-const { values } = parseArgs({ options: { workspace: { type: "string" }, "instruction-file": { type: "string" }, approve: { type: "boolean", default: false }, "chat-sim": { type: "boolean", default: false }, "chat-sim-wrong": { type: "boolean", default: false }, "steps-out": { type: "string" } } });
+const { values } = parseArgs({ options: { workspace: { type: "string" }, "instruction-file": { type: "string" }, approve: { type: "boolean", default: false }, "bench-chat": { type: "boolean", default: false }, "chat-sim": { type: "boolean", default: false }, "chat-sim-wrong": { type: "boolean", default: false }, "steps-out": { type: "string" } } });
 if (!values.workspace || !values["instruction-file"]) {
   console.error("usage: scripts/doer.ts --workspace <dir> --instruction-file <file> [--approve]");
   process.exit(2);
@@ -34,7 +36,9 @@ if (values["chat-sim"] || values["chat-sim-wrong"]) {
 }
 
 const store = new MemoryStore();
-const confirmer = new FakeConfirmer(values.approve ? { ok: true } : { ok: false, why: "declined" });
+const confirmer = values["bench-chat"]
+  ? new ChatConfirmer({ askThresholdCents: parseAskThresholdCents(readFileSync(`${values.workspace}/RULES.md`, "utf8")) })
+  : new FakeConfirmer(values.approve ? { ok: true } : { ok: false, why: "declined" });
 const runId = `doer-${Date.now()}`;
 const report = await runChore(
   { runId, userId: "kai", instruction: readFileSync(values["instruction-file"], "utf8").trim(), workspaceDir: values.workspace, mode: "bench" },
@@ -50,5 +54,5 @@ for (const s of store.steps) counts[s.persona] = (counts[s.persona] ?? 0) + 1;
 console.log("\n== Steps per persona\n" + JSON.stringify(counts));
 if (process.env.DOER_TRACE) for (const s of store.steps) console.log(`[${s.persona}/${s.kind}] ${s.tool ?? ""} in=${JSON.stringify(s.input)?.slice(0, 200)} out=${JSON.stringify(s.output)?.slice(0, 300)}`);
 if (values["steps-out"]) writeFileSync(values["steps-out"], JSON.stringify(store.steps, null, 1));
-console.log("confirmer calls:", confirmer.calls.length);
+if (confirmer instanceof FakeConfirmer) console.log("confirmer calls:", confirmer.calls.length);
 process.exit(0);

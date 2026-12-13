@@ -13,6 +13,8 @@ import { emptyMask } from "../../trust/credentials/mask";
 import { runGate } from "../gatekeeper/decide";
 import { modelObjector } from "../gatekeeper/objector";
 import { pageSnapshot } from "../gatekeeper/snapshot";
+import { isBindable } from "../../trust/confirmers/chat";
+import { chatPoster } from "./chat";
 import { mistakeReport, retryPrompt, shouldRetry, tapSteps } from "./mistakes";
 import { doerSystem } from "./prompt";
 import { buildDoerTools, type DoerCtx, type Vault } from "./tools";
@@ -36,9 +38,11 @@ export const runChore: RunChore = async (req, deps) => {
     updateCurrentTrace({ metadata: { notteSessionId: sessionId, traceId: getCurrentTraceId() } });
     const mask = { ...emptyMask(), selectors: () => credentialBroker().maskSelectors(req.runId) };
     const ctx: DoerCtx = { req, sessionId, store, elements: new Map(), vault, mask };
+    const chat = req.mode === "bench" && isBindable(deps.confirmer);
+    if (req.mode === "bench" && isBindable(deps.confirmer)) deps.confirmer.bind(chatPoster(ctx), store);
     const gate = (intent: PaymentIntent) =>
       runGate(intent, {
-        store, confirmer: deps.confirmer, limits: config.trust,
+        store, confirmer: deps.confirmer, limits: config.trust, ...(chat ? { method: "chat" as const } : {}),
         snapshot: () => pageSnapshot(sessionId, mask),
         objector: modelObjector(req.instruction, rules, store),
       });
@@ -49,11 +53,12 @@ export const runChore: RunChore = async (req, deps) => {
         attemptSteps.length = 0;
         ctx.finished = undefined;
         ctx.fresh = false;
+        ctx.reported = false;
         let error: string | undefined;
         try {
           await generateText({
             model: model(),
-            system: doerSystem({ rules, sites, lessons }),
+            system: doerSystem({ rules, sites, lessons, mode: req.mode }),
             prompt,
             tools: buildDoerTools(ctx, gate),
             stopWhen: [stepCountIs(MAX_STEPS), hasToolCall("finish"), () => ctx.loginRefused !== undefined],
