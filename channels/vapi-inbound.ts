@@ -20,6 +20,35 @@ export type VapiInboundOptions = {
 
 type ToolCall = { id: string; function?: { name?: string; arguments?: unknown } };
 
+/**
+ * Live turn taking, the settings the owner's Browser_agent assistant runs with: the caller can cut
+ * the agent off at any moment, the greeting included, after 0.2 seconds of speech, and the agent
+ * waits a little longer before answering when the caller pauses mid-sentence.
+ */
+export const TURN_TAKING = {
+  startSpeakingPlan: { waitSeconds: 0.8, smartEndpointingPlan: { provider: "livekit", waitFunction: "700 + 4000 * max(0, x-0.5)" } },
+  stopSpeakingPlan: { numWords: 0, voiceSeconds: 0.2, backoffSeconds: 1 },
+  firstMessageInterruptionsEnabled: true,
+  backgroundSpeechDenoisingPlan: { smartDenoisingPlan: { enabled: true } },
+  voice: { provider: "vapi", voiceId: "Elliot", version: "2" },
+  transcriber: { provider: "soniox", model: "stt-rt-v6", language: "en", languages: ["en"], fallbackPlan: { autoFallback: { enabled: true } } },
+  // Long chores should not drop a quiet line.
+  silenceTimeoutSeconds: 600,
+  maxDurationSeconds: 3600,
+} as const;
+
+const VOICE_RULES = [
+  "You are on a live phone call. If the caller starts talking while you speak, you are cut off: do not repeat or finish what you were saying. Listen, then answer what they just said. Go back to your unfinished point only if it still matters, in one short sentence. Never talk over the caller.",
+  "Keep every reply under two sentences, unless you are reading out a result.",
+  "This call continues the conversation shown under 'Earlier conversation'. Do not start from the beginning, do not greet twice, and never ask again for something the caller already answered there or that you remember. If you were in the middle of asking questions for a request, carry on from the next unanswered one.",
+  "Never say a chore is finished, and never state a result, unless a tool result gave it to you. If a tool call fails or returns nothing, say plainly that you cannot reach the agent right now and nothing is running.",
+  "When a chore will take a while, say you will call back when it is finished or if there is a problem, and ask if there is anything else. Anything else they ask runs alongside.",
+  "Never read out a passcode, password or card number, and never ask for one on this call. Payments are approved on a separate call back with the keypad.",
+  "When they ask what is due, call due_bills.",
+].join(" ");
+
+const QUESTION_WINDOW_MS = 30 * 60 * 1000;
+
 export function createVapiInbound(opts: VapiInboundOptions) {
   const calls = new Map<string, string>(); // one-time token -> user id
   const base = opts.publicBaseUrl.replace(/\/$/, "");
@@ -29,7 +58,12 @@ export function createVapiInbound(opts: VapiInboundOptions) {
     calls.set(token, userId);
     setTimeout(() => calls.delete(token), 30 * 60 * 1000).unref();
     const deps = opts.depsFor(userId);
-    const [items, activity] = await Promise.all([deps.memory.recall(userId), deps.status().catch(() => "")]);
+    const [items, activity, turns] = await Promise.all([deps.memory.recall(userId), deps.status().catch(() => ""), deps.memory.history(userId, 10).catch(() => [])]);
+    const earlier = turns.map((t) => `${t.role === "user" ? "Caller" : "You"} (${t.channel}): ${t.text.replace(/\s+/g, " ").slice(0, 300)}`).join("\n");
+    // If the last thing said was the agent's own question, and it is recent, the call opens by picking it up.
+    const last = turns[turns.length - 1];
+    const open = last && last.role === "agent" && /\?\s*$/.test(last.text.trim()) && Date.now() - new Date(last.at).getTime() < QUESTION_WINDOW_MS ? last.text.trim() : undefined;
+    const name = opts.nameOf ? ` ${opts.nameOf(userId)}` : "";
     const server = { url: `${base}/api/vapi/tool?token=${token}` };
     const fn = (name: string, description: string, properties: Record<string, unknown> = {}, required: string[] = []) => ({
       type: "function",
@@ -39,8 +73,11 @@ export function createVapiInbound(opts: VapiInboundOptions) {
     const kind = { type: "string", enum: ["preference", "fact", "task"] };
     return {
       name: "Personal agent",
-      firstMessage: `Hi${opts.nameOf ? ` ${opts.nameOf(userId)}` : ""}, this is your agent. What do you need?`,
-      maxDurationSeconds: 300,
+      firstMessage: open ? `Hi${name}, picking up where we left off. ${open.slice(0, 240)}` : `Hi${name}, this is your agent. What do you need?`,
+      ...TURN_TAKING,
+      // The transcript comes back when the call ends, so the next call or chat carries on from it.
+      server: { url: `${base}/api/vapi/events?token=${token}` },
+      serverMessages: ["end-of-call-report"],
       model: {
         provider: "openai",
         model: "gpt-4.1",
@@ -48,7 +85,7 @@ export function createVapiInbound(opts: VapiInboundOptions) {
         messages: [
           {
             role: "system",
-            content: `${systemPrompt(items, new Date(), activity)}\n\nYou are on a phone call. Speak in short sentences. Never read out a passcode, password or card number, and never ask for one on this call. When you start a chore, tell the caller you will call them back to approve the payment and again when it is finished. When they ask what is due, call due_bills.`,
+            content: `${systemPrompt(items, new Date(), activity)}\n\n${VOICE_RULES}\n\nEarlier conversation, oldest first:\n${earlier || "(none yet)"}`,
           },
         ],
         tools: [
@@ -65,7 +102,23 @@ export function createVapiInbound(opts: VapiInboundOptions) {
     };
   }
 
-  /** Handles the two inbound webhooks. Returns undefined for paths that are not ours. */
+  /** Saves what was said on a call as conversation turns, so nothing has to be repeated next time. */
+  async function saveTranscript(userId: string, body: unknown) {
+    const m = (body as { message?: { artifact?: { messages?: Array<{ role?: string; message?: string; time?: number }> }; transcript?: string } }).message ?? {};
+    const memory = opts.depsFor(userId).memory;
+    const said = (m.artifact?.messages ?? []).filter((x) => (x.role === "user" || x.role === "bot" || x.role === "assistant") && x.message?.trim());
+    if (said.length === 0 && m.transcript?.trim()) {
+      await memory.appendTurn(userId, { role: "agent", channel: "voice", text: `Phone call transcript: ${m.transcript.trim().slice(0, 2000)}`, at: new Date().toISOString() }).catch(() => {});
+      return;
+    }
+    for (const x of said.slice(-30)) {
+      await memory
+        .appendTurn(userId, { role: x.role === "user" ? "user" : "agent", channel: "voice", text: x.message!.trim().slice(0, 1000), at: new Date(x.time ?? Date.now()).toISOString() })
+        .catch(() => {});
+    }
+  }
+
+  /** Handles the inbound webhooks. Returns undefined for paths that are not ours. */
   async function handle(path: string, query: URLSearchParams, body: unknown): Promise<{ status: number; json: unknown } | undefined> {
     const msg = (body as { message?: { type?: string; call?: { customer?: { number?: string } }; toolCallList?: ToolCall[] } })?.message;
     if (path === "/api/vapi/inbound") {
@@ -73,6 +126,12 @@ export function createVapiInbound(opts: VapiInboundOptions) {
       const userId = opts.userForNumber(msg.call?.customer?.number ?? "");
       if (!userId) return { status: 200, json: { error: "This number is not set up for this agent." } };
       return { status: 200, json: { assistant: await assistantFor(userId) } };
+    }
+    if (path === "/api/vapi/events") {
+      const userId = calls.get(query.get("token") ?? "");
+      if (!userId) return { status: 404, json: { error: "no such call" } };
+      if (msg?.type === "end-of-call-report") await saveTranscript(userId, body);
+      return { status: 200, json: {} };
     }
     if (path === "/api/vapi/tool") {
       const userId = calls.get(query.get("token") ?? "");
