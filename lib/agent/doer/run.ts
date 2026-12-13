@@ -2,7 +2,7 @@
 // and clicks submit only if the gate approved exactly this payment.
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { generateText, hasToolCall, stepCountIs } from "ai";
+import { generateText, stepCountIs } from "ai";
 import { config } from "../../config";
 import { model } from "../../llm";
 import { antiBot, embedUrl, notte, stopSession } from "../../notte";
@@ -18,6 +18,7 @@ import { isBindable } from "../../trust/confirmers/chat";
 import { chatPoster } from "./chat";
 import { siteUrlsFrom } from "./login";
 import { postToKai } from "./chat";
+import { reviewCompletion } from "./review";
 import { mistakeReport, retryPrompt, shouldRetry, submittedActions, tapSteps } from "./mistakes";
 import { doerSystem } from "./prompt";
 import { buildDoerTools, type DoerCtx, type Vault } from "./tools";
@@ -65,6 +66,9 @@ export const runChore: RunChore = async (req, deps) => {
         snapshot: () => pageSnapshot(sessionId, mask),
         objector: modelObjector(req.instruction, rules, store),
       });
+    // Bench (or DOER_REVIEW=1): an independent completion check may send the doer back once before it reports.
+    if (req.mode === "bench" || process.env.DOER_REVIEW === "1")
+      ctx.review = (claim) => reviewCompletion({ instruction: req.instruction, rules, notes: ctx.notes ?? [], actions: ctx.actions ?? [], ...claim });
     let report: Report | undefined;
     let prompt = req.instruction;
     const done: string[] = [];
@@ -78,10 +82,10 @@ export const runChore: RunChore = async (req, deps) => {
         try {
           await generateText({
             model: model(),
-            system: doerSystem({ rules, sites, lessons, mode: req.mode }),
+            system: doerSystem({ rules, sites, lessons, mode: req.mode, ...(typeof (vault as { owner?: unknown }).owner === "string" ? { owner: (vault as { owner?: string }).owner } : {}) }),
             prompt,
             tools: buildDoerTools(ctx, gate),
-            stopWhen: [stepCountIs(MAX_STEPS), hasToolCall("finish"), () => ctx.loginRefused !== undefined],
+            stopWhen: [stepCountIs(MAX_STEPS), () => ctx.finished !== undefined, () => ctx.loginRefused !== undefined],
             onStepFinish: async (st) => {
               if (st.text) await store.recordStep({ runId: req.runId, kind: "reasoning", persona: "doer", output: st.text });
             },
@@ -97,7 +101,7 @@ export const runChore: RunChore = async (req, deps) => {
         const mistakes = mistakeReport(attemptSteps, report);
         await store.recordStep({ runId: req.runId, kind: "reasoning", persona: "doer", tool: "retry", input: { failedAttempt: attempt }, output: { mistakes } });
         done.push(...submittedActions(attemptSteps));
-        prompt = retryPrompt(req.instruction, attempt + 1, mistakes, done);
+        prompt = retryPrompt(req.instruction, attempt + 1, mistakes, done) + (ctx.notes?.length ? `\n\nYour notes from earlier attempts:\n${ctx.notes.join("\n")}` : "");
       }
       // Bench: Kai must always get a final report, also when the run stops early (needs_user, refused, a crash).
       if (req.mode === "bench" && report && !ctx.reportedOnce)
