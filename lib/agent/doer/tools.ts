@@ -25,6 +25,8 @@ export type DoerCtx = {
   vault: Vault;
   /** The user's own Notte vault (live runs). Checked before vault.json, which stays for the benchmark. */
   userVault?: UserVault;
+  /** SITES.md name (lowercase) -> url, to find a site in the user's vault. */
+  siteUrls?: Record<string, string>;
   /** What readers hide after a login typed in by code. */
   mask: PageMask;
   /** Set when a login request did not end in a fill. The run then ends with status needs_user. */

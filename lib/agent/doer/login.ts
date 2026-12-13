@@ -26,6 +26,16 @@ const LOGIN_FIELDS = `(() => {
 const PASSWORD_IS_PLACEHOLDER = `(() => JSON.stringify([...document.querySelectorAll('input[type=password]')].some((e) => e.value === ${quote(PLACEHOLDER.password)})))()`;
 const SUBMIT = "form:has(input[type=password]) [type=submit]";
 
+/** SITES.md rows ("| ParaBank | what | https://... |") as lowercase name -> url, so a vault login needs no vault.json. */
+export function siteUrlsFrom(sitesMd: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of sitesMd.split("\n")) {
+    const m = /^\|\s*([^|]+?)\s*\|.*?(https?:\/\/[^\s|)]+)/.exec(line);
+    if (m && !/^-+$/.test(m[1])) out[m[1].toLowerCase()] = m[2];
+  }
+  return out;
+}
+
 /**
  * The login tool. Order: the user's Notte vault (Notte types the real values inside the browser, from placeholders, so
  * this process never holds the password), then vault.json (benchmark), else tell the model to use needs_credentials.
@@ -33,7 +43,7 @@ const SUBMIT = "form:has(input[type=password]) [type=submit]";
  */
 export async function signIn(ctx: DoerCtx, site: string, resolveUrl: (u: string) => string = (u) => u) {
   const cred = ctx.vault.sites[site.toLowerCase()];
-  const lookup = cred?.url ?? (site.includes(".") ? (/^https?:/.test(site) ? site : `https://${site}`) : undefined);
+  const lookup = cred?.url ?? ctx.siteUrls?.[site.toLowerCase()] ?? (site.includes(".") ? (/^https?:/.test(site) ? site : `https://${site}`) : undefined);
   const inVault = Boolean(ctx.userVault && lookup && (await ctx.userVault.has(lookup).catch(() => false)));
   if (!inVault && !cred)
     return { success: false, message: `No saved login for "${site}". Known sites: ${Object.keys(ctx.vault.sites).join(", ") || "none"}. If its sign-in page asks for a login you do not have, call needs_credentials with the selectors of its fields.` };

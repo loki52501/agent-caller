@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getRootDomain } from "notte-sdk";
 import { MemoryStore } from "@/contracts/fakes";
+import { siteUrlsFrom } from "@/lib/agent/doer/login";
 import { buildDoerTools, type DoerCtx } from "@/lib/agent/doer/tools";
 import { loadIdentity, PLACEHOLDER, userVault } from "@/lib/notte-identity";
 import { credentialBroker, emptyMask, setCredentialChannel } from "@/lib/trust/credentials";
@@ -44,6 +45,7 @@ function setup(opts: { withVault?: boolean; sites?: boolean } = {}) {
     req: { runId: "r1", userId: "kai", instruction: "x", workspaceDir: "/nope", mode: "live" },
     sessionId: "s1", store, elements: new Map(), mask,
     vault: { sites: opts.sites ? { bayrent: { url: "https://bayrent.example/", username: "json-user", password: JSON_PASS } } : {} },
+    siteUrls: { bayrent: "https://bayrent.example/" },
     ...(opts.withVault === false ? {} : { userVault: userVault("v1") }),
   };
   const tools = buildDoerTools(ctx, async () => { throw new Error("no gate"); });
@@ -76,6 +78,16 @@ describe("login", () => {
     expect(page.state.signedInAs).toBe("vault-user"); // not json-user: the vault came first
     expect(getCredentialsCalls).toBe(0);
     for (const secret of [VAULT_PASS, JSON_PASS, "json-user", PLACEHOLDER.password]) expect(everything(s, out)).not.toContain(secret);
+  });
+
+  it("finds the site by its SITES.md name when there is no vault.json", async () => {
+    stored.set("bayrent.example", { username: "vault-user", password: VAULT_PASS });
+    const out = await setup().call("login", { site: "bayrent" });
+    expect(out).toMatchObject({ success: true, via: "vault" });
+  });
+
+  it("reads site names and urls from a SITES.md table", () => {
+    expect(siteUrlsFrom("| Site | What | Website |\n|---|---|---|\n| ParaBank | Demo bank | https://parabank.parasoft.com/parabank/index.htm |")).toEqual({ parabank: "https://parabank.parasoft.com/parabank/index.htm" });
   });
 
   it("falls back to vault.json when the user's vault lacks the site", async () => {
