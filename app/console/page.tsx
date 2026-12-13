@@ -99,6 +99,42 @@ function Login({ onDone }: { onDone: () => void }) {
   );
 }
 
+/** One running chore, watched as it happens: the agent's browser on the left, each tool call and its result on the right. */
+function LiveRun({ run, onOpen }: { run: Run; onOpen: () => void }) {
+  const [d, setD] = useState<Detail>();
+  useEffect(() => {
+    const load = () => fetch(`/api/console/run?id=${encodeURIComponent(run.id)}`, { cache: "no-store" }).then(async (r) => r.ok && setD(await r.json())).catch(() => {});
+    void load();
+    const t = setInterval(load, 2000);
+    return () => clearInterval(t);
+  }, [run.id]);
+  const steps = (d?.steps ?? []).filter((s) => s.tool).slice(-12).reverse();
+  return (
+    <div className="sheet pad" style={{ marginBottom: 12 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "baseline" }}>
+        <div><span className="tag running">live</span> <b>{run.instruction.slice(0, 140)}</b></div>
+        <a href="#" onClick={(e) => { e.preventDefault(); onOpen(); }}>Full trace</a>
+      </div>
+      <div className="mute mono" style={{ marginTop: 4 }}>{run.user_name ?? run.user_id} · {run.id} · {d?.steps.length ?? 0} steps{run.waiting ? " · waiting for the user's approval" : ""}</div>
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 3fr) minmax(0, 2fr)", gap: 12, marginTop: 10 }}>
+        {run.viewer_url
+          ? <iframe className="view" title="The agent's browser, view only" src={run.viewer_url} />
+          : <div className="mute" style={{ border: "1px solid var(--rule)", borderRadius: 4, padding: 12 }}>The browser has not opened yet.</div>}
+        <div style={{ maxHeight: 420, overflow: "auto" }}>
+          {steps.length === 0 && <span className="mute">No tool calls yet.</span>}
+          {steps.map((s) => (
+            <div key={s.seq} style={{ borderBottom: "1px solid var(--rule)", padding: "5px 0" }}>
+              <div className="mono"><b>{s.tool}</b> <span className="mute">#{s.seq} · {s.persona ?? ""} · {dur(s.ms)}</span></div>
+              {s.input && <div className="mono mute" style={{ wordBreak: "break-word" }}>in: {String(s.input).slice(0, 160)}</div>}
+              {s.output && <div className="mono" style={{ wordBreak: "break-word" }}>out: {String(s.output).slice(0, 220)}</div>}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function TraceView({ id, traceId, onBack }: { id: string; traceId?: string; onBack: () => void }) {
   const [d, setD] = useState<Detail>();
   const [sel, setSel] = useState<number>();
@@ -301,6 +337,7 @@ export default function Console() {
 
         {screen === "Overview" && (
           <>
+            {data.runs.filter((r) => r.status === "running").slice(0, 2).map((r) => <LiveRun key={r.id} run={r} onOpen={() => { setScreen("Traces"); setOpen(r.id); }} />)}
             <div className="sheet kpis">
               <div className="kpi"><div className="v">{data.kpi.requests}</div><div className="k">Requests</div></div>
               <div className="kpi"><div className="v">{data.kpi.running}</div><div className="k">Running now</div></div>

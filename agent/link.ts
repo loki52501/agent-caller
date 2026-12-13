@@ -1,16 +1,18 @@
 // Linking a user's own accounts, asked for in a conversation on any channel:
 //   channel -> talking model (link_site, link_payment) -> this runner (Notte primitives) -> store (memory)
-// link_site: a private live browser on the user's own Notte profile. They sign in there themselves; the session is
-//   saved to the profile, so later chores start signed in. No password passes through this process or a model.
+// link_site: a plain form in the user's own chat. They reply "LOGIN <code> / user: / pass:"; code reads the reply,
+//   saves it in the user's own Notte vault and deletes the message. No model sees it, and no web page is opened.
+//   Later chores sign in from the vault, where Notte types the real values inside the browser.
 // link_payment: Notte's payment wallet link (Stripe Link). They add the card on Notte's page; we never see it.
-// Both links go straight to the user's Telegram or phone. The model is told only that a link was sent.
+import { randomInt } from "node:crypto";
+
 export type LinkDeps = {
-  /** Message to the user's Telegram, or a text to their phone. False when they have neither. */
+  /** Message to the user's Telegram chat. False when they have none. */
   send: (userId: string, text: string) => Promise<boolean>;
-  /** The user's Notte profile id, created if missing. */
-  profileFor: (userId: string) => Promise<string | undefined>;
-  startLogin: (profileId: string, url: string) => Promise<{ sessionId: string; viewerUrl: string }>;
-  stopSession: (sessionId: string) => Promise<unknown>;
+  /** Saves a login in the user's own Notte vault, creating the vault if needed. */
+  saveLogin: (userId: string, url: string, login: { username: string; password: string }) => Promise<void>;
+  /** Removes the user's reply from the chat, best effort. */
+  deleteMessage?: (ref: unknown) => Promise<void>;
   wallet: {
     status: () => Promise<{ status: string; connection_url?: string | null; connection_phrase?: string | null }>;
     connect: (mode: "test" | "live") => Promise<{ status: string; connection_url?: string | null; connection_phrase?: string | null }>;
@@ -18,15 +20,40 @@ export type LinkDeps = {
   /** Notte has one wallet per account, so one user owns it. */
   walletOwner: () => string;
   mode?: "test" | "live";
-  /** Store: what was linked, so the talking model knows next time. */
+  /** Store: what was linked, so the talking model knows next time. Never the login itself. */
   remember: (userId: string, key: string, value: string) => Promise<void>;
   now?: () => number;
+  code?: () => string;
 };
 
-const MAX_OPEN_MS = 14 * 60_000; // the Notte login session idles out at 15 minutes
+const TTL_MS = 10 * 60_000;
+const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const makeCode = () => Array.from({ length: 4 }, () => ALPHABET[randomInt(ALPHABET.length)]).join("");
+
+/** The form the user fills in, in their own chat. Same shape as the login request a running chore sends. */
+export function loginForm(host: string, code: string): string {
+  return [
+    `To save your login for ${host}, reply in exactly this format within 10 minutes:`,
+    "",
+    `LOGIN ${code}`,
+    "user: your username or email",
+    "pass: your password",
+    "",
+    "I read it with code, keep it in your private vault and delete your reply. No AI model sees it.",
+  ].join("\n");
+}
+
+function parseReply(text: string): { code: string; username: string; password: string } | undefined {
+  const lines = text.trim().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length !== 3) return undefined;
+  const code = /^LOGIN\s+(\S+)$/i.exec(lines[0])?.[1];
+  const username = /^user(?:name)?\s*:\s*(.+)$/i.exec(lines[1])?.[1];
+  const password = /^pass(?:word)?\s*:\s*(.+)$/i.exec(lines[2])?.[1];
+  return code && username && password ? { code: code.toUpperCase(), username, password } : undefined;
+}
 
 export function createLinks(deps: LinkDeps) {
-  const open = new Map<string, { sessionId: string; host: string; at: number }>();
+  const open = new Map<string, { url: string; host: string; code: string; at: number; tries: number }>();
   const now = deps.now ?? Date.now;
 
   async function linkSite(userId: string, site: string): Promise<string> {
@@ -36,19 +63,12 @@ export function createLinks(deps: LinkDeps) {
     } catch {
       return "That is not a website address. Ask them which site, for example chase.com.";
     }
-    if (url.protocol !== "https:") return "Only https sites can be linked.";
-    const profileId = await deps.profileFor(userId).catch(() => undefined);
-    if (!profileId) return "This user has no browser profile yet, so nothing was sent. Tell them it could not be set up right now.";
-    const old = open.get(userId);
-    if (old) await deps.stopSession(old.sessionId).catch(() => {});
-    const { sessionId, viewerUrl } = await deps.startLogin(profileId, url.href);
-    const sent = await deps.send(userId, `Open this private link and sign in to ${url.host} yourself: ${viewerUrl}\nIt controls a browser that is only yours, so do not share it. When you see your signed-in page, reply DONE. It closes in 14 minutes.`);
-    if (!sent) {
-      await deps.stopSession(sessionId).catch(() => {});
-      return "They have no Telegram chat or phone number to send the link to, so nothing was sent.";
-    }
-    open.set(userId, { sessionId, host: url.host, at: now() });
-    return `A private sign-in link for ${url.host} was sent to their Telegram or phone. Tell them to open it, sign in themselves, and reply DONE.`;
+    if (url.protocol !== "https:" || !url.hostname.includes(".")) return "Only https sites can be linked. Ask them for the site's address, for example chase.com.";
+    const code = (deps.code ?? makeCode)();
+    const sent = await deps.send(userId, loginForm(url.host, code));
+    if (!sent) return "They have no Telegram chat connected, so nothing was sent. Tell them to open Telegram, message the agent's bot and send their mobile number to connect it.";
+    open.set(userId, { url: `https://${url.host}/`, host: url.host, code, at: now(), tries: 0 });
+    return `A login form for ${url.host} was sent to their Telegram chat. Tell them to reply there in the format shown. Do not ask for the login here.`;
   }
 
   async function linkPayment(userId: string): Promise<string> {
@@ -64,18 +84,39 @@ export function createLinks(deps: LinkDeps) {
     return "The payment link was sent to their Telegram or phone. Tell them to open it and add their card there. Each payment still needs their approval call.";
   }
 
-  /** Runs before any model: takes DONE or CANCEL while a sign-in link is open. */
-  async function intercept(m: { userId: string; text: string }): Promise<{ consumed: boolean; reply?: string }> {
+  /** Runs before any model and before the chore login handler: takes the LOGIN reply to an open form. */
+  async function intercept(m: { userId: string; text: string; ref?: unknown }): Promise<{ consumed: boolean; reply?: string }> {
     const p = open.get(m.userId);
     if (!p) return { consumed: false };
-    const word = /^\s*(done|cancel)\s*[.!]?\s*$/i.exec(m.text)?.[1].toLowerCase();
-    if (!word) return { consumed: false };
+    if (now() - p.at > TTL_MS) {
+      open.delete(m.userId);
+      return { consumed: false };
+    }
+    if (/^\s*cancel\s*[.!]?\s*$/i.test(m.text)) {
+      open.delete(m.userId);
+      return { consumed: true, reply: `Cancelled. Nothing was saved for ${p.host}.` };
+    }
+    if (!/^\s*LOGIN(\s|$)/i.test(m.text)) return { consumed: false };
+    const got = parseReply(m.text);
+    // A LOGIN reply for another code belongs to a running chore: let its handler take it.
+    if (got && got.code !== p.code) return { consumed: false };
+    if (m.ref) await deps.deleteMessage?.(m.ref).catch(() => {});
+    if (!got) {
+      p.tries += 1;
+      if (p.tries >= 3) {
+        open.delete(m.userId);
+        return { consumed: true, reply: "That did not match the format three times, so I stopped. Ask me to link the site again." };
+      }
+      return { consumed: true, reply: `That did not match the format. Please send it again:\n\nLOGIN ${p.code}\nuser: your username or email\npass: your password` };
+    }
     open.delete(m.userId);
-    await deps.stopSession(p.sessionId).catch(() => {}); // stopping is what saves the sign-in to the profile
-    if (word === "cancel") return { consumed: true, reply: `Closed. ${p.host} was not linked.` };
-    if (now() - p.at > MAX_OPEN_MS) return { consumed: true, reply: `That link had already closed, so ${p.host} may not be saved. Ask me to link it again.` };
-    await deps.remember(m.userId, `linked site ${p.host}`, "signed in by the user in their own browser profile").catch(() => {});
-    return { consumed: true, reply: `Saved. I will start signed in to ${p.host} from now on.` };
+    try {
+      await deps.saveLogin(m.userId, p.url, { username: got.username, password: got.password });
+    } catch {
+      return { consumed: true, reply: `I could not save the login for ${p.host} just now. Nothing was kept. Ask me to link it again.` };
+    }
+    await deps.remember(m.userId, `linked site ${p.host}`, "login saved in the user's vault").catch(() => {});
+    return { consumed: true, reply: `Saved your login for ${p.host} in your vault and deleted your message. I will sign in with it when a chore needs ${p.host}.` };
   }
 
   return { linkSite, linkPayment, intercept };

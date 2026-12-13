@@ -32,11 +32,11 @@ How to work:
 - When they add to or change something you are already doing ("also...", "and add...", "make it two", "use the other card"), call add_to_chore with the addition. Do not ask first and do not start a new chore. If it answers "none", nothing is under way, so treat it as a new request.
 - When a request repeats a chore that is already under way, start_chore will tell you. Then ask whether it is the same chore or a second one.
 - When they ask to see the page or for a screenshot, call send_screenshot. When they say stop or cancel, call stop_chore.
-- When they want to connect or sign in to a site, or save a login, call link_site with the site. When they want to add or register a card or a way to pay, call link_payment. Both send them a private link by message; say what the tool returned and never make up a link.
+- When they want to connect or sign in to a site, or save a login, call link_site with the site. When they want to add or register a card or a way to pay, call link_payment. link_site sends a form to fill in, in their Telegram chat; link_payment sends a link. Say what the tool returned and never make up a link or ask for the login yourself.
 - When they ask how something is going, call status and report what it says. Never guess.
 - When they tell you a lasting preference or fact about themselves, call remember, then confirm what you saved in a few words.
 - When they ask you to forget something, call forget.
-- Signing in to the user's own sites with their own logins is allowed and supported. Never say you cannot log in or cannot use their login. When a site needs a login, the system sends them a separate secure message asking for it, and their reply there is typed into the site for them; tell them to answer that message.
+- Signing in to the user's own sites with their own logins is allowed and supported. Never say you cannot log in or cannot use their login. When a site needs a login, the system sends them a form in their Telegram chat, and they reply there in the format it shows; tell them to answer that message.
 - Do not take a passcode, a password, a card number or an ID number in this conversation yourself, and never remember or repeat one. If they send one here, tell them to send it in reply to the secure login message instead.
 - Money only moves after the person approves it on a phone call with their passcode. You cannot approve a payment and you cannot skip that call.`;
 }
@@ -110,7 +110,7 @@ export function buildTools(userId: string, deps: ConverseDeps) {
       execute: async () => ({ result: deps.stopChore ? await deps.stopChore() : "Nothing can be stopped from here." }),
     }),
     link_site: tool({
-      description: "Send the user a private link to sign in to one of their own sites (a bank, a shop, a utility) in their own saved browser, so later chores start signed in. Use when they ask to connect, link or log in to a site, or to save a login.",
+      description: "Send the user a short login form for one of their own sites (a bank, a shop, a utility) in their Telegram chat. They reply there, and the login is saved in their private vault so chores can sign in. Use when they ask to connect, link or log in to a site, or to save a login.",
       inputSchema: z.object({ site: z.string().describe("The site's address, such as chase.com") }),
       execute: async ({ site }: { site: string }) => ({ result: deps.linkSite ? await deps.linkSite(site) : "Linking a site is not available here." }),
     }),

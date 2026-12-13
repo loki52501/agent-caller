@@ -3,52 +3,62 @@ import { createLinks } from "../agent/link";
 
 function setup(over: Partial<Parameters<typeof createLinks>[0]> = {}) {
   const sent: Array<[string, string]> = [];
-  const stopped: string[] = [];
-  const saved: Array<[string, string]> = [];
+  const saved: Array<[string, string, { username: string; password: string }]> = [];
+  const deleted: unknown[] = [];
+  const remembered: Array<[string, string]> = [];
   let t = 0;
   const links = createLinks({
     send: async (u, text) => (sent.push([u, text]), true),
-    profileFor: async () => "prof_1",
-    startLogin: async () => ({ sessionId: "s1", viewerUrl: "https://viewer.example/abc" }),
-    stopSession: async (id) => void stopped.push(id),
+    saveLogin: async (u, url, login) => void saved.push([u, url, login]),
+    deleteMessage: async (ref) => void deleted.push(ref),
     wallet: { status: async () => ({ status: "not_connected" }), connect: async () => ({ status: "awaiting_connection", connection_url: "https://link.example/w", connection_phrase: "blue fox" }) },
     walletOwner: () => "demo",
-    remember: async (_u, k, v) => void saved.push([k, v]),
+    remember: async (_u, k, v) => void remembered.push([k, v]),
     now: () => t,
+    code: () => "K7Q2",
     ...over,
   });
-  return { links, sent, stopped, saved, tick: (ms: number) => (t += ms) };
+  return { links, sent, saved, deleted, remembered, tick: (ms: number) => (t += ms) };
 }
 
 describe("link a site", () => {
-  it("sends the live link to the user, not to the model, and saves on DONE", async () => {
+  it("sends a form in the chat, saves the reply in the vault and deletes it", async () => {
     const s = setup();
-    const told = await s.links.linkSite("u1", "chase.com");
-    expect(told).not.toContain("viewer.example");
-    expect(s.sent[0][1]).toContain("https://viewer.example/abc");
+    const told = await s.links.linkSite("u1", "letterboxd.com");
+    expect(s.sent[0][1]).toContain("LOGIN K7Q2");
+    expect(s.sent[0][1]).not.toMatch(/https?:\/\//);
+    expect(told).toContain("Telegram");
     expect(await s.links.intercept({ userId: "u1", text: "what is this" })).toEqual({ consumed: false });
-    const r = await s.links.intercept({ userId: "u1", text: "Done" });
+    const r = await s.links.intercept({ userId: "u1", text: "LOGIN k7q2\nuser: kai@example.org\npass: hunter2 x", ref: { chatId: 1, messageId: 2 } });
     expect(r.consumed).toBe(true);
-    expect(s.stopped).toEqual(["s1"]);
-    expect(s.saved[0][0]).toBe("linked site chase.com");
-    expect(await s.links.intercept({ userId: "u1", text: "done" })).toEqual({ consumed: false });
+    expect(r.reply).not.toContain("hunter2");
+    expect(s.saved).toEqual([["u1", "https://letterboxd.com/", { username: "kai@example.org", password: "hunter2 x" }]]);
+    expect(s.deleted).toEqual([{ chatId: 1, messageId: 2 }]);
+    expect(JSON.stringify(s.remembered)).not.toContain("hunter2");
+    expect(await s.links.intercept({ userId: "u1", text: "LOGIN K7Q2\nuser: a\npass: b" })).toEqual({ consumed: false });
   });
-  it("closes the browser when the user has no channel", async () => {
-    const s = setup({ send: async () => false });
-    expect(await s.links.linkSite("u1", "chase.com")).toContain("nothing was sent");
-    expect(s.stopped).toEqual(["s1"]);
-  });
-  it("does not claim a save after the link closed", async () => {
+  it("asks again for a malformed reply and stops after three", async () => {
     const s = setup();
-    await s.links.linkSite("u1", "https://chase.com/login");
-    s.tick(15 * 60_000);
-    expect((await s.links.intercept({ userId: "u1", text: "done" })).reply).toContain("again");
+    await s.links.linkSite("u1", "letterboxd.com");
+    expect((await s.links.intercept({ userId: "u1", text: "LOGIN K7Q2 kai hunter2", ref: 1 })).reply).toContain("format");
+    await s.links.intercept({ userId: "u1", text: "LOGIN" });
+    expect((await s.links.intercept({ userId: "u1", text: "LOGIN x" })).reply).toContain("stopped");
     expect(s.saved).toEqual([]);
+    expect(s.deleted).toEqual([1]);
   });
-  it("refuses plain http and nonsense", async () => {
+  it("leaves a LOGIN reply with another code to the chore login handler", async () => {
     const s = setup();
-    expect(await s.links.linkSite("u1", "http://chase.com")).toContain("https");
-    expect(s.sent).toEqual([]);
+    await s.links.linkSite("u1", "letterboxd.com");
+    expect(await s.links.intercept({ userId: "u1", text: "LOGIN ZZZZ\nuser: a\npass: b" })).toEqual({ consumed: false });
+  });
+  it("expires, and says so when there is no chat", async () => {
+    const s = setup();
+    await s.links.linkSite("u1", "letterboxd.com");
+    s.tick(11 * 60_000);
+    expect(await s.links.intercept({ userId: "u1", text: "LOGIN K7Q2\nuser: a\npass: b" })).toEqual({ consumed: false });
+    const none = setup({ send: async () => false });
+    expect(await none.links.linkSite("u1", "letterboxd.com")).toContain("nothing was sent");
+    expect(await none.links.linkSite("u1", "http://x.com")).toContain("https");
   });
 });
 
@@ -57,7 +67,6 @@ describe("link a card", () => {
     const s = setup();
     expect(await s.links.linkPayment("demo")).not.toContain("link.example");
     expect(s.sent[0][1]).toContain("https://link.example/w");
-    expect(s.sent[0][1]).toContain("blue fox");
     expect(await s.links.linkPayment("u2")).toContain("Nothing was sent");
     expect(s.sent).toHaveLength(1);
   });

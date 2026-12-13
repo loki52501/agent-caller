@@ -18,7 +18,7 @@ import { createVapiSignup } from "../channels/vapi-signup";
 import { createSmsInbound } from "../channels/sms-inbound";
 import type { Confirmer, ConverseDeps, PaymentIntent } from "../contracts/types";
 import { runChore } from "../lib/agent/doer/run";
-import { startLoginSession, stopSession } from "../lib/notte";
+import { stopSession } from "../lib/notte";
 import { connectWallet, sharedWalletUser, walletStatus } from "../lib/agent/doer/card";
 import { createLinks } from "../agent/link";
 import { serveVoiceWebhooks } from "../lib/channels/voice/server";
@@ -244,18 +244,22 @@ intercepts.push(reach.intercept);
 // Linking a site or a card: the link goes to the user's own chat or phone, never to a model.
 const links = createLinks({
   send: (userId, text) => reach.channel.send(userId, text),
-  profileFor: async (userId) => {
-    const { createIdentity } = await import("../lib/notte-identity");
-    return (await createIdentity(userId)).profileId;
+  saveLogin: async (userId, url, login) => {
+    const { createIdentity, userVault } = await import("../lib/notte-identity");
+    const vaultId = (await createIdentity(userId)).vaultId;
+    if (!vaultId) throw new Error("no vault");
+    await userVault(vaultId).save(url, login);
   },
-  startLogin: startLoginSession,
-  stopSession,
+  deleteMessage: async (ref) => {
+    const r = ref as { chatId?: number; messageId?: number } | undefined;
+    if (r?.chatId !== undefined && r.messageId !== undefined) await telegram.deleteMessage({ chatId: r.chatId, messageId: r.messageId });
+  },
   wallet: { status: walletStatus, connect: connectWallet },
   walletOwner: sharedWalletUser,
   mode: process.env.NOTTE_PAYMENT_MODE === "live" ? "live" : "test",
   remember: (userId, key, value) => memory.remember(userId, { kind: "fact", key, value }),
 });
-intercepts.push(links.intercept);
+
 
 // The login handler is optional: it joins the intercepts when it is in the tree.
 try {
@@ -274,9 +278,11 @@ try {
     },
   });
   intercepts.unshift((m) => mod.credentialBroker().intercept(m));
+  intercepts.unshift(links.intercept); // first: a LOGIN reply to a link form, before the chore login handler
   console.log("[agent] login handler attached");
 } catch {
   console.log("[agent] no login handler in this build");
+  intercepts.unshift(links.intercept);
 }
 
 /** The user always hears how a chore ended: in the chat, by a call back when approval is by phone, and by text if the call fails. */
