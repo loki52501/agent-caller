@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FakeConfirmer, MemoryStore } from "@/contracts/fakes";
 import { runGate } from "@/lib/agent/gatekeeper/decide";
-import { checkCommit, chosenCents } from "@/lib/agent/doer/commit-gate";
+import { buttonCents, checkCommit, chosenCents } from "@/lib/agent/doer/commit-gate";
 import { parseCents, type PageRead } from "@/lib/agent/doer/page";
 import { siteUrl, unaskedExtras } from "@/lib/agent/doer/tools";
 import { isSensitiveLabel } from "@/lib/trust/policy";
@@ -159,5 +159,26 @@ describe("paid add-ons", () => {
     expect(unaskedExtras(extras, "Renew the domain and add WHOIS privacy.")).toEqual([]);
     expect(unaskedExtras([], "anything")).toEqual([]);
     expect(unaskedExtras(undefined, "anything")).toEqual([]);
+  });
+});
+
+describe("the amount stated on the pay button", () => {
+  it("reads one amount from the button label", () => {
+    expect(buttonCents("Pay $4,200.00")).toBe(420000);
+    expect(buttonCents("Pay now")).toBe(-1);
+    expect(buttonCents("Pay $10.00 + $2.00 fee")).toBe(-1);
+  });
+
+  it("an approved payment passes on a page whose only amount is on the button, in live mode too", async () => {
+    const { store, ctx } = await approved();
+    const invoice: PageRead = { url: "http://x/i/1", text: "Invoice from BayRent\nPay $2,450.00", amount: null };
+    expect((await checkCommit(ctx, async () => invoice, undefined, "Pay $2,450.00")).ok).toBe(true);
+    void store;
+  });
+
+  it("a button that states a different amount is blocked", async () => {
+    const { ctx } = await approved();
+    const invoice: PageRead = { url: "http://x/i/1", text: "Invoice from BayRent\nPay $2,500.00", amount: null };
+    expect((await checkCommit(ctx, async () => invoice, undefined, "Pay $2,500.00")).ok).toBe(false);
   });
 });

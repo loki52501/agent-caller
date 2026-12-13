@@ -142,7 +142,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         return { sensitive: true };
       }
     }
-    const r = await checkCommit({ runId: ctx.req.runId, store: ctx.store, intent: ctx.intent, approval: ctx.approval, formAtProposal: ctx.formAtProposal }, read, ctx.req.mode === "bench" ? label : undefined);
+    const r = await checkCommit({ runId: ctx.req.runId, store: ctx.store, intent: ctx.intent, approval: ctx.approval, formAtProposal: ctx.formAtProposal }, read, ctx.req.mode === "bench" ? label : undefined, label);
     if (r.ok) return { sensitive: true };
     return { blocked: { blocked: true, message: `"${label}" commits a payment or an irreversible change and is blocked: ${r.reason}. If this is a link that only opens a page, use goto with its URL instead. If it submits a payment: fill the form, call propose_payment, and click again once it is approved.${ctx.req.mode !== "bench" ? " If it only books, registers or sends something and moves no money, call ask_to_commit first." : ""}` } };
   }

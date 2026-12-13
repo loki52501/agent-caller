@@ -57,7 +57,14 @@ export type CommitCtx = { runId: string; store: Store; intent?: PaymentIntent; a
  * fee-bearing method or a ticked add-on after approval is blocked. This runs before the approval is spent.
  * `label` is passed only in the sandbox benchmark: on real sites every commit (book, register, submit) stays behind the gate.
  */
-export async function checkCommit(ctx: CommitCtx, read: () => Promise<PageRead>, label?: string): Promise<CommitResult> {
+/** "Pay $4,200.00" -> 420000 when the button itself states one amount; otherwise -1. */
+export function buttonCents(button: string | undefined): number {
+  const m = [...(button ?? "").matchAll(/[$]\s?([\d,]+(?:\.\d{2})?)/g)];
+  return m.length === 1 ? parseCents(m[0][1]) : -1;
+}
+
+/** `button` is the clicked control's label in every mode; it states the amount on pages with no amount field. */
+export async function checkCommit(ctx: CommitCtx, read: () => Promise<PageRead>, label?: string, button?: string): Promise<CommitResult> {
   const page = await read();
   if (label !== undefined && !ctx.intent && (confirmsWithoutMoney(label, page) || stopsCharges(label))) return { ok: true };
   if (ctx.approval && ctx.formAtProposal !== undefined && page.form !== ctx.formAtProposal)
@@ -67,6 +74,6 @@ export async function checkCommit(ctx: CommitCtx, read: () => Promise<PageRead>,
     try { return (JSON.parse(page.form ?? "[]") as [string, string][]).map(([, v]) => String(v ?? "").trim().toLowerCase()); } catch { return []; }
   };
   const payeeOnPage = !!payee && (page.text.toLowerCase().includes(payee) || formValues().includes(payee));
-  const current = { payee: payeeOnPage ? ctx.intent!.payee : "", amountCents: page.amount !== null ? parseCents(page.amount) : chosenCents(page.chosen), currency: "USD" as const };
+  const current = { payee: payeeOnPage ? ctx.intent!.payee : "", amountCents: page.amount !== null ? parseCents(page.amount) : buttonCents(button ?? label) >= 0 ? buttonCents(button ?? label) : chosenCents(page.chosen), currency: "USD" as const };
   return authorizeCommit({ runId: ctx.runId, current, approval: ctx.approval }, ctx.store);
 }
