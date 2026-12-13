@@ -82,3 +82,18 @@ describe("commit gate on the open web", () => {
     expect(clicks).toEqual(["click"]);
   });
 });
+
+describe("a lookup chore", () => {
+  it("finishes done with its answer when nothing was proposed or paid", async () => {
+    const { buildReport } = await import("@/lib/agent/doer/run");
+    const store = new MemoryStore();
+    const ctx: DoerCtx = {
+      req: { runId: "r2", userId: "kai", instruction: "q", workspaceDir: "/nope", mode: "live" },
+      sessionId: "s", store, elements: new Map(), vault: { sites: {} }, mask: emptyMask(),
+      finished: { status: "done", summary: "Could not find it; checked https://x.test", ruleChecks: [] },
+    };
+    const r = await buildReport(ctx);
+    expect(r.status).toBe("done");
+    expect(r.summary).toBe("Could not find it; checked https://x.test");
+  });
+});

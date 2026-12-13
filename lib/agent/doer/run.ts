@@ -117,6 +117,6 @@ export async function buildReport(ctx: DoerCtx, error?: string): Promise<Report>
   if (ctx.loginRefused) return { ...common, status: "needs_user", summary: `The login could not be filled in (${ctx.loginRefused}). Kai needs to sign in or try again.` };
   if (error || !finished) return { ...common, status: "failed", summary: error ?? "Stopped without finishing." };
   // A chore that never proposed a payment (a booking, a form) has no receipt to verify; one that proposed or paid does.
-  const unverified = finished.status === "done" && (intent !== undefined || receipt !== undefined);
+  const unverified = finished.status === "done" && (intent !== undefined || receipt !== null);
   return { ...common, status: unverified ? "failed" : finished.status, summary: unverified ? `Claimed done without a verified receipt. ${finished.summary}` : finished.summary, ...(receipt ? { payment: receipt } : {}) };
 }

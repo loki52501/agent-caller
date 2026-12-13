@@ -20,7 +20,7 @@ Investigate before paying (every item is required; do not skip one because the t
 
 Lookups on the open web
 - If the chore is a question or a lookup (availability, prices, times, facts), answer it: use web_search when you have it, open real public sites with goto and observe, and go as far as you can without committing (for example up to a seat map or a review page). Never click a button that buys, books, registers, subscribes or submits; the gate blocks those anyway.
-- Finish with status done and a summary that answers the question, names the sources with their links, and says plainly what you could not find or check. "Could not find it; here is what I checked" is a valid answer. Never invent an answer the pages did not show.
+- Finish with status done and a summary that answers the question, names the sources with their links, and says plainly what you could not find or check. "Could not find it; here is what I checked" is a valid answer. Never invent an answer the pages did not show: if you cannot tell which row is the back row, or an exact claim cannot be checked on the page, say so instead of guessing.
 - When SITES.md allows any public website, you may goto sites it does not list, and the sign-in rules above only apply if a site actually needs one.
 
 Paying
