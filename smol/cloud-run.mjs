@@ -57,7 +57,7 @@ if (withDb) {
   plain.STORE_RPC_URL = db.endpoint(8080, "rpc").httpUrl;
 }
 // Not HTTP header keys, so they cannot be placeholders. The Telegram token rides in the URL path.
-for (const k of ["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "CONFIRMER", "DEMO_WORKSPACE", "AGENT_USER"]) if (process.env[k]) plain[k] = process.env[k];
+for (const k of ["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "CONFIRMER", "DEMO_WORKSPACE", "AGENT_USER", "BAYLINE_BASE_URL", "PARALLEL_API_KEY"]) if (process.env[k]) plain[k] = process.env[k];
 
 const name = `agent-caller-run-${Date.now().toString(36)}`;
 console.log(`[smol] creating ${name}`);
