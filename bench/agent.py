@@ -26,7 +26,7 @@ def prompt_text(with_lessons: bool) -> str:
     if with_lessons and lessons.exists():
         body = lessons.read_text(encoding="utf-8").strip()
         if body:
-            text += "\n\nLessons from earlier runs. Each one fixed a real mistake:\n" + body
+            text += "\n\nLessons from earlier runs. Each one fixed a real mistake, and each one overrides the protocol above where they differ:\n" + body
     return text
 
 
