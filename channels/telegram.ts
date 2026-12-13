@@ -11,8 +11,14 @@ export type Intercept = (m: { userId: string; text: string; ref: MessageRef }) =
 
 export type TelegramDeps = {
   token: string;
-  /** Telegram chat id -> our user id. A chat that is not here gets one generic reply. */
-  users: Record<string, string>;
+  /** Telegram chat id -> our user id. A chat that is not known gets one generic reply. */
+  users?: Record<string, string>;
+  /** Looked up when a chat is not in `users`, for accounts created by registration. */
+  userFor?: (chatId: string) => Promise<string | undefined>;
+  /** The chat to message for a user who is not in `users`. */
+  chatFor?: (userId: string) => Promise<string | undefined>;
+  /** "/start <code>" from a chat nobody owns yet: links the chat to an account. Returns the reply to send. */
+  onStart?: (code: string, chatId: string) => Promise<string>;
   /** Called first on every message. A consumed message stops here. */
   intercept?: Intercept;
   /** Everything that was not consumed. The returned text is sent back. */
@@ -45,10 +51,10 @@ export function createTelegram(deps: TelegramDeps) {
     // Best effort: Telegram refuses for old messages or missing rights, and the reply already asks the user to delete it.
     await api("deleteMessage", { chat_id: ref.chatId, message_id: ref.messageId }).catch(() => {});
   };
-  const chatOf = (userId: string) => Number(Object.entries(deps.users).find(([, u]) => u === userId)?.[0]);
   const sendToUser = async (userId: string, text: string) => {
-    const chatId = chatOf(userId);
-    if (Number.isNaN(chatId)) throw new Error(`user ${userId} has no Telegram chat`);
+    const known = Object.entries(deps.users ?? {}).find(([, u]) => u === userId)?.[0];
+    const chatId = Number(known ?? (await deps.chatFor?.(userId)));
+    if (!Number.isFinite(chatId)) throw new Error(`user ${userId} has no Telegram chat`);
     await send(chatId, text);
   };
 
@@ -69,7 +75,14 @@ export function createTelegram(deps: TelegramDeps) {
     const m = u.message;
     if (!m?.text) return;
     const ref = { chatId: m.chat.id, messageId: m.message_id };
-    const userId = deps.users[String(m.chat.id)];
+    const start = /^\/start\s+(\S+)/.exec(m.text.trim());
+    if (start && deps.onStart) {
+      // The link code is single use, so the message is removed once it has been read.
+      await deleteMessage(ref);
+      await send(m.chat.id, await deps.onStart(start[1], String(m.chat.id)));
+      return;
+    }
+    const userId = deps.users?.[String(m.chat.id)] ?? (await deps.userFor?.(String(m.chat.id)));
     if (!userId) {
       await send(m.chat.id, "This number is not set up for this agent.");
       return;

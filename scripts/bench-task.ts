@@ -3,7 +3,7 @@
 // The task's world must be running and reachable from the Notte browser at --world (default BAYLINE_BASE_URL):
 //   <bench>/.venv/bin/python <traceroot-harbor>/examples/bayline-pay-rent/hosted_world_proxy.py --bench-dir <bench> --task <id> --port 8788
 // plus a public tunnel to that port. The proxy serves one task at a time: restart it with the next --task.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { MemoryStore } from "../contracts/fakes";
@@ -29,6 +29,10 @@ await fetch(`${world}/__reset`, { method: "POST" });
 
 const started = Date.now();
 const store = new MemoryStore();
+// The lessons the improvement loop kept, the same file the Codex adapter reads. BENCH_LESSONS=off runs without them.
+if (process.env.BENCH_LESSONS !== "off" && existsSync("bench/lessons.md")) {
+  store.lessons.set("kai", readFileSync("bench/lessons.md", "utf8").split(/\r?\n/).map((l) => l.replace(/^- /, "").trim()).filter(Boolean));
+}
 const report = await runChore(
   {
     runId: `bench-${values.task}-${started}`, userId: "kai", mode: "bench", workspaceDir,

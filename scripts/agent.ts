@@ -1,35 +1,67 @@
-// The whole agent as one long-running process:
-//   Telegram -> intercepts (logins, approvals) -> the talking model with memory -> the chore runner -> a message back
+// The whole agent as one long-running process, for every registered user:
+//   Telegram or a phone call -> intercepts (logins, approvals) -> the talking model with memory
+//   -> the task queue -> a chore (doer and gatekeeper in a browser) -> the result, by message and by call back
 //   npx tsx --env-file=.env scripts/agent.ts
 // Needs the database tunnel (cd db && npm run tunnel).
 // CONFIRMER=vapi phones the user through Vapi and takes the passcode on the keypad (needs PUBLIC_BASE_URL -> port 8791).
 // CONFIRMER=voice does the same through Twilio (PUBLIC_BASE_URL -> port 8790). CONFIRMER=chat, the default, asks in the chat.
+import { createAccounts } from "../accounts/service";
 import { converse } from "../agent/converse";
+import { createTaskQueue } from "../agent/task-queue";
 import { createChatConfirm } from "../channels/chat-confirm";
-import { createVapiConfirm } from "../channels/vapi-confirm";
-import { createVapiInbound } from "../channels/vapi-inbound";
-import type { Bill, PgStore } from "../store/pg";
 import { sendSms, smsConfigFromEnv } from "../channels/sms";
 import { createTelegram, type Intercept } from "../channels/telegram";
-import type { Confirmer } from "../contracts/types";
+import { createVapiConfirm } from "../channels/vapi-confirm";
+import { createVapiInbound } from "../channels/vapi-inbound";
+import { createVapiSignup } from "../channels/vapi-signup";
+import { createSmsInbound } from "../channels/sms-inbound";
+import type { Confirmer, ConverseDeps, PaymentIntent } from "../contracts/types";
 import { runChore } from "../lib/agent/doer/run";
 import { serveVoiceWebhooks } from "../lib/channels/voice/server";
 import { VoiceConfirmer } from "../lib/trust/confirmers/voice";
 import { openStore } from "../store/http";
+import type { Bill, PgStore } from "../store/pg";
 
 const env = (k: string) => {
   const v = process.env[k]?.trim();
   if (!v) throw new Error(`${k} is missing from .env`);
   return v;
 };
-const userId = process.env.AGENT_USER || "demo";
-const workspaceDir = process.env.DEMO_WORKSPACE || "demo/parabank";
 const { store, memory, via } = await openStore();
-const intercepts: Intercept[] = [];
+const sms = smsConfigFromEnv();
+const usd = (cents: number) => "$" + (cents / 100).toFixed(2);
+const spokenDate = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
 
+// Who is who. Accounts come from registration (identities in the database). The owner's chat and
+// phone from .env are also accepted for the seeded demo user, so the first user needs no sign-up.
+const accounts = process.env.SMOL_DATABASE_URL ? createAccounts({ sendSms: async (to, text) => void (sms && (await sendSms(sms, to, text))) }) : undefined;
+const owner = { userId: process.env.AGENT_USER || "demo", chat: process.env.TELEGRAM_CHAT_ID?.trim(), phone: process.env.DEMO_USER_PHONE?.trim() };
+const last10 = (n: string) => n.replace(/\D/g, "").slice(-10);
+const userForChat = async (chatId: string) => (chatId === owner.chat ? owner.userId : await accounts?.userFor("telegram", chatId).catch(() => undefined));
+const userForPhone = async (n: string) => (owner.phone && last10(n) === last10(owner.phone) ? owner.userId : await accounts?.userFor("voice", n).catch(() => undefined));
+const contactOf = async (userId: string) => {
+  const c = (await accounts?.contactOf(userId).catch(() => undefined)) ?? { name: "" };
+  return userId === owner.userId ? { name: c.name, phone: c.phone ?? owner.phone, telegramChatId: c.telegramChatId ?? owner.chat } : c;
+};
+
+// Two workspaces: the demo bank for bills, and the open web for everything else (search, lookups, bookings, sign-ups).
+const billWorkspace = process.env.DEMO_WORKSPACE || "demo/parabank";
+const webWorkspace = process.env.WEB_WORKSPACE || "demo/web";
+const workspaceFor = (instruction: string, isBill: boolean) =>
+  isBill || /\bparabank\b|\b(electric|electricity|water|gas|power|utility|rent)\b.*\bbill\b|\bbill pay\b|\bpay (my|the) .*bill\b/i.test(instruction) ? billWorkspace : webWorkspace;
+
+const intercepts: Intercept[] = [];
 const telegram = createTelegram({
   token: env("TELEGRAM_BOT_TOKEN"),
-  users: { [env("TELEGRAM_CHAT_ID")]: userId },
+  userFor: userForChat,
+  chatFor: async (userId) => (await contactOf(userId)).telegramChatId,
+  // A new user's first message is "/start <code>" from the link the registration page gave them.
+  onStart: async (code, chatId) => {
+    const userId = await accounts?.linkTelegram(code, chatId);
+    if (!userId) return "That link has expired or was already used. Open your registration page again for a new one.";
+    const { name } = await contactOf(userId);
+    return `Hi ${name.split(" ")[0] || "there"}, your chat is connected. Tell me what you need, for example: pay my electricity bill.`;
+  },
   offsetFile: ".data/telegram-offset",
   // Every intercept sees the message before the model does. The first one to consume it ends it.
   intercept: async (m) => {
@@ -39,52 +71,79 @@ const telegram = createTelegram({
     }
     return { consumed: false };
   },
-  onMessage: (m) => converse({ userId: m.userId, channel: m.channel, text: m.text }, { memory, startChore, status }),
+  onMessage: (m) => converse({ userId: m.userId, channel: m.channel, text: m.text }, depsFor(m.userId)),
 });
-const say = (text: string) => telegram.sendToUser(userId, text).catch((e) => console.error(`[agent] could not message the user: ${e.message}`));
-const sms = smsConfigFromEnv();
-const userPhone = process.env.DEMO_USER_PHONE?.trim();
-/** The user always hears how a chore ended: in the chat, by a call back when they approved by phone, and by text if the call fails. */
-async function tellResult(text: string) {
-  await say(text);
-  const called = callBack ? await callBack(text).catch(() => false) : false;
-  if (!called && sms && userPhone) {
-    const r = await sendSms(sms, userPhone, text);
-    if (!r.ok) console.error(`[agent] text message failed: ${r.error}`);
-  }
-}
+const say = (userId: string, text: string) => telegram.sendToUser(userId, text).catch((e) => console.error(`[agent] could not message ${userId}: ${e.message}`));
 
+// How a payment is approved. Set up once; each approval goes to the phone or chat of the user it belongs to.
 let confirmer: Confirmer;
-// Set when the user approves by phone: they are told the result by a call back too.
-let callBack: ((text: string) => Promise<boolean>) | undefined;
+// When approval is by phone, the user is told the result by a call back too.
+let callBack: ((text: string, userId: string) => Promise<boolean>) | undefined;
 if (process.env.CONFIRMER === "vapi") {
-  // The phone is also a way in: when the user calls the agent's number, they reach the same talking model.
+  // Sign-up with no web page: an invited number calls or texts, and the agent calls back to set the account up.
+  const signup = accounts
+    ? createVapiSignup({
+        accounts,
+        apiKey: env("VAPI_API_KEY"),
+        phoneNumberId: env("VAPI_PHONE_NUMBER_ID"),
+        publicBaseUrl: env("PUBLIC_BASE_URL"),
+        onRegistered: async ({ phone, name, telegramCode }) => {
+          const bot = process.env.TELEGRAM_BOT_USERNAME?.trim();
+          if (sms) await sendSms(sms, phone, `Welcome ${name.split(" ")[0]}. Your agent account is ready. Call or text this number any time.${bot ? ` To use Telegram too, open https://t.me/${bot}?start=${telegramCode}` : ""} I will never ask for your passcode by text.`);
+        },
+      })
+    : undefined;
+  // Texts in: a registered number reaches the talking model, an invited number gets the sign-up call.
+  const smsPath = "/api/sms/inbound";
+  const smsIn = sms && accounts
+    ? createSmsInbound({
+        authToken: env("TWILIO_AUTH_TOKEN"),
+        publicUrl: `${env("PUBLIC_BASE_URL").replace(/\/$/, "")}${smsPath}`,
+        userForNumber: userForPhone,
+        hasInvite: (n) => accounts.hasInviteFor(n).catch(() => false),
+        startSignup: (n) => signup!.callToSignUp(n),
+        converse: (userId, text) => converse({ userId, channel: "sms", text }, depsFor(userId)),
+        send: async (to, text) => void (await sendSms(sms, to, text)),
+      })
+    : undefined;
+  // The phone is also a way in: calling the agent's number reaches the same talking model.
   const inbound = createVapiInbound({
     publicBaseUrl: env("PUBLIC_BASE_URL"),
-    userForNumber: (n) => (n.replace(/\D/g, "").endsWith(env("DEMO_USER_PHONE").replace(/\D/g, "").slice(-10)) ? userId : undefined),
-    depsFor: () => ({ memory, startChore: (instruction) => startChore(instruction), status }),
-    extraTools: { due_bills: { description: "The caller's bills that are due soon.", run: async () => describeBills(await dueBills()) } },
+    userForNumber: userForPhone,
+    nameOf: async (userId) => (await contactOf(userId)).name,
+    unknownCaller: async (n) => signup?.offerFor(n),
+    depsFor: (userId) => depsFor(userId),
+    extraTools: { due_bills: { description: "The caller's bills that are due soon.", run: async (userId) => describeBills(await dueBills(userId)) } },
   });
   const vapi = createVapiConfirm({
-    store, apiKey: env("VAPI_API_KEY"), phoneNumberId: env("VAPI_PHONE_NUMBER_ID"), to: env("DEMO_USER_PHONE"), publicBaseUrl: env("PUBLIC_BASE_URL"),
+    store,
+    apiKey: env("VAPI_API_KEY"),
+    phoneNumberId: env("VAPI_PHONE_NUMBER_ID"),
+    to: async (userId) => (await contactOf(userId)).phone,
+    publicBaseUrl: env("PUBLIC_BASE_URL"),
     // When the payment is for a known bill, the approval call says when it is due.
     noteFor: (intent) => {
-      const bill = active.get(intent.runId)?.bill;
+      const bill = billOfRun(intent);
       return bill ? `Your ${bill.payee} bill is due on ${spokenDate(bill.dueDate)}.` : undefined;
     },
-    extra: inbound.handle,
+    extra: async (path, query, body, headers) => {
+      if (path === smsPath && smsIn) return smsIn.handle(body as Record<string, string>, (headers["x-twilio-signature"] as string | undefined) ?? null);
+      return (await inbound.handle(path, query, body)) ?? (await signup?.handle(path, query, body));
+    },
   });
   await vapi.serve(8791);
   confirmer = vapi.confirmer;
   callBack = vapi.announce;
 } else if (process.env.CONFIRMER === "voice") {
   serveVoiceWebhooks(8790);
-  confirmer = new VoiceConfirmer({
-    store,
-    twilio: { accountSid: env("TWILIO_ACCOUNT_SID"), authToken: env("TWILIO_AUTH_TOKEN"), from: env("TWILIO_PHONE_NUMBER") },
-    to: env("DEMO_USER_PHONE"),
-    publicBaseUrl: env("PUBLIC_BASE_URL"),
-  });
+  const twilio = { accountSid: env("TWILIO_ACCOUNT_SID"), authToken: env("TWILIO_AUTH_TOKEN"), from: env("TWILIO_PHONE_NUMBER") };
+  confirmer = {
+    confirm: async (intent) => {
+      const to = (await contactOf(intent.userId)).phone;
+      if (!to) return { ok: false, why: "no_answer" };
+      return new VoiceConfirmer({ store, twilio, to, publicBaseUrl: env("PUBLIC_BASE_URL") }).confirm(intent);
+    },
+  };
 } else {
   const chat = createChatConfirm({ store, send: (u, text) => telegram.sendToUser(u, text) });
   confirmer = chat.confirmer;
@@ -102,66 +161,115 @@ try {
   console.log("[agent] no login handler in this build");
 }
 
-// The task runner. Each chore is its own subagent: one runChore with its own browser session,
-// its own doer and gatekeeper, its own trace. The talking model starts them and asks about them;
-// it never drives a browser itself.
+/** The user always hears how a chore ended: in the chat, by a call back when approval is by phone, and by text if the call fails. */
+async function tellResult(userId: string, text: string) {
+  await say(userId, text);
+  const called = callBack ? await callBack(text, userId).catch(() => false) : false;
+  const phone = called ? undefined : (await contactOf(userId)).phone;
+  if (phone && sms) {
+    const r = await sendSms(sms, phone, text);
+    if (!r.ok) console.error(`[agent] text message failed: ${r.error}`);
+  }
+}
+
+// The task runner. Each chore is its own subagent: one runChore with its own browser session, its
+// own doer and gatekeeper, its own trace. The talking model starts them and asks about them; it never
+// drives a browser itself. Each user has their own queue: chores beyond the limit wait, a request
+// that matches one already waiting or running is not started, and an addition is merged in.
 const MAX_PARALLEL = Number(process.env.MAX_PARALLEL_CHORES || 2);
-const active = new Map<string, { instruction: string; startedAt: number; bill?: Bill }>();
+type Meta = { bill?: Bill };
+const queues = new Map<string, ReturnType<typeof makeQueue>>();
+const queueOf = (userId: string) => queues.get(userId) ?? queues.set(userId, makeQueue(userId)).get(userId)!;
+const billOfRun = (intent: PaymentIntent) => queues.get(intent.userId)?.list().find((t) => t.id === intent.runId)?.meta?.bill;
 
-// Bills. Only the Postgres store knows about them; over HTTP (inside a smol machine) the scheduler is off.
-const billStore = "dueBills" in store ? (store as unknown as PgStore) : undefined;
-const dueBills = async () => (billStore ? billStore.dueBills(userId, Number(process.env.BILL_LOOKAHEAD_DAYS || 3)) : []);
-const spokenDate = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
-const describeBills = (bills: Bill[]) =>
-  bills.length ? bills.map((b) => `${b.payee}, ${(b.amountCents / 100).toFixed(2)}, due ${spokenDate(b.dueDate)}`).join("; ") : "Nothing is due in the next few days.";
-
-async function startChore(instruction: string, bill?: Bill) {
-  if (active.size >= MAX_PARALLEL) throw new Error(`${active.size} chores are already running. Wait for one to finish, or ask for their status.`);
-  const runId = `live-${Date.now()}`;
-  active.set(runId, { instruction, startedAt: Date.now(), bill });
-  const req = { runId, userId, instruction, workspaceDir, mode: "live" as const };
-  await store.startRun(req, { channel: "telegram" });
-  void (async () => {
-    try {
-      const report = await runChore(req, { store, confirmer });
-      await store.finishRun(report);
-      // A bill goes back to open after a failure, so the next look can try again. A refusal by the user closes it.
-      if (bill && billStore) await billStore.settleBill(bill.id, report.payment ? "paid" : report.status === "refused" ? "declined" : "failed");
-      const paid = report.payment ? ` Receipt ${report.payment.receiptId}: $${(report.payment.amountCents / 100).toFixed(2)} to ${report.payment.payee}.` : "";
-      await memory.remember(userId, { kind: "task", key: "current", value: `${instruction}: ${report.status}. ${report.summary}`.slice(0, 400) }).catch(() => {});
-      const lead =
-        report.status === "done" ? "Your chore is finished." :
-        report.status === "refused" ? "I stopped, and nothing was paid." :
-        report.status === "needs_user" ? "I need something from you before I can go on." :
-        "There was a problem and I stopped.";
-      await tellResult(`${lead} ${report.summary.slice(0, 500)}${paid}`);
-    } catch (e) {
-      console.error(`[agent] run ${runId} crashed: ${(e as Error).message}`);
-      await tellResult("There was a problem and the chore stopped. Nothing further was done.");
-    } finally {
-      active.delete(runId);
-    }
-  })();
-  return { runId };
+function makeQueue(userId: string) {
+  return createTaskQueue<Meta>({
+    maxParallel: MAX_PARALLEL,
+    newId: () => `live-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    run: async (task) => {
+      const { id: runId, instruction } = task;
+      const bill = task.meta?.bill;
+      try {
+        const req = { runId, userId, instruction, workspaceDir: workspaceFor(instruction, Boolean(bill)), mode: "live" as const };
+        await store.startRun(req, { channel: "agent" });
+        const report = await runChore(req, { store, confirmer });
+        await store.finishRun(report);
+        // A refusal by the user closes the bill. A failure leaves it for a person to look at.
+        // "Done" with no payment means the doer found it already paid.
+        if (bill && billStore) await billStore.settleBill(bill.id, report.payment || report.status === "done" ? "paid" : report.status === "refused" ? "declined" : "failed");
+        const paid = report.payment ? ` Receipt ${report.payment.receiptId}: ${usd(report.payment.amountCents)} to ${report.payment.payee}.` : "";
+        await memory.remember(userId, { kind: "task", key: "current", value: `${instruction}: ${report.status}. ${report.summary}`.slice(0, 400) }).catch(() => {});
+        const lead =
+          report.status === "done" ? "Your chore is finished." :
+          report.status === "refused" ? "I stopped, and nothing was paid." :
+          report.status === "needs_user" ? "I need something from you before I can go on." :
+          "There was a problem and I stopped.";
+        await tellResult(userId, `${lead} ${report.summary.slice(0, 500)}${paid}`);
+      } catch (e) {
+        console.error(`[agent] run ${runId} crashed: ${(e as Error).message}`);
+        if (bill && billStore) await billStore.settleBill(bill.id, "failed").catch(() => {});
+        await tellResult(userId, "There was a problem and the chore stopped. Nothing further was done.");
+      }
+    },
+  });
 }
 
-async function status() {
-  const running = [...active.values()].map((c) => `"${c.instruction.slice(0, 60)}" has been running for ${Math.round((Date.now() - c.startedAt) / 1000)} seconds`);
+/** Starts a chore, queues it, or refuses a repeat. The error text is written for the talking model to act on. */
+async function startChore(userId: string, instruction: string, opts: { again?: boolean; bill?: Bill } = {}) {
+  const r = queueOf(userId).submit(instruction, { again: opts.again, meta: { bill: opts.bill } });
+  if (r.kind === "duplicate") {
+    throw new Error(
+      `This looks the same as a chore that is already ${r.of.state === "running" ? "running" : "waiting"}: "${r.of.instruction.slice(0, 120)}". It was not started. Ask the user whether this is the same chore or a second one. Only if they say it is a second one, call start_chore again with again set to true.`,
+    );
+  }
+  if (r.kind === "queued") console.log(`[agent] queued at position ${r.position} for ${userId}: ${instruction.slice(0, 80)}`);
+  return { runId: r.task.id };
+}
+
+/** An addition to a chore under way is merged in without asking. */
+async function addToChore(userId: string, addition: string) {
+  const r = queueOf(userId).amend(addition);
+  if (!r) return { added: "none" as const };
+  console.log(`[agent] addition ${r.kind === "merged" ? "merged into a waiting chore" : "queued as a follow-up"} for ${userId}: ${addition.slice(0, 80)}`);
+  return { added: r.kind, runId: r.task.id };
+}
+
+async function status(userId: string) {
+  const tasks = queueOf(userId).list();
+  const running = tasks.filter((t) => t.state === "running").map((t) => `"${t.instruction.slice(0, 60)}" has been running for ${Math.round((Date.now() - (t.startedAt ?? Date.now())) / 1000)} seconds`);
+  const waiting = tasks.filter((t) => t.state === "queued").map((t) => `"${t.instruction.slice(0, 60)}"`);
   const last = await store.latestRun(userId);
-  return running.length ? `Running now: ${running.join("; ")}. Most recent in the records: ${last}` : `Nothing is running. Most recent: ${last}`;
+  return [running.length ? `Running now: ${running.join("; ")}.` : "Nothing is running.", waiting.length ? `Waiting in the queue: ${waiting.join("; ")}.` : "", `Most recent in the records: ${last}`].filter(Boolean).join(" ");
 }
 
-// The bill watcher: when a bill is nearly due, start paying it. Nothing is paid without the approval call,
-// which is where the user hears about the bill. A bill is claimed first, so it is never started twice.
+/** What the talking model can do for one user, the same on chat and on calls. */
+function depsFor(userId: string): ConverseDeps {
+  return {
+    memory,
+    startChore: (instruction, opts) => startChore(userId, instruction, opts),
+    addToChore: (addition) => addToChore(userId, addition),
+    status: () => status(userId),
+  };
+}
+
+// Bills. Only the Postgres store knows about them; over HTTP (inside a smol machine) the watcher is off.
+const billStore = "dueBills" in store ? (store as unknown as PgStore) : undefined;
+const lookahead = Number(process.env.BILL_LOOKAHEAD_DAYS || 3);
+const dueBills = async (userId?: string) => (billStore ? billStore.dueBills(userId, lookahead) : []);
+const describeBills = (bills: Bill[]) =>
+  bills.length ? bills.map((b) => `${b.payee}, ${usd(b.amountCents)}, due ${spokenDate(b.dueDate)}`).join("; ") : "Nothing is due in the next few days.";
+
+// The bill watcher: when anyone's bill is nearly due, start paying it. Nothing is paid without the
+// approval, which is where the user hears about the bill. A bill is claimed first, so it is never started twice.
 async function lookForDueBills() {
   if (!billStore) return;
   for (const bill of await dueBills()) {
-    if (active.size >= MAX_PARALLEL) return;
     if (!(await billStore.claimBill(bill.id))) continue;
-    console.log(`[agent] bill due ${bill.dueDate}: ${bill.payee} ${(bill.amountCents / 100).toFixed(2)}, starting the chore`);
-    await say(`Your ${bill.payee} bill of ${(bill.amountCents / 100).toFixed(2)} is due on ${spokenDate(bill.dueDate)}. I am getting it ready and will call you to approve the payment.`);
-    await startChore(`Pay my ${bill.payee} bill of ${(bill.amountCents / 100).toFixed(2)}, due ${bill.dueDate}. ${process.env.BILL_INSTRUCTION_HINT ?? ""}`.trim(), bill).catch(async (e) => {
-      console.error(`[agent] could not start the bill chore: ${e.message}`);
+    console.log(`[agent] bill due ${bill.dueDate} for ${bill.userId}: ${bill.payee} ${usd(bill.amountCents)}, starting the chore`);
+    await say(bill.userId, `Your ${bill.payee} bill of ${usd(bill.amountCents)} is due on ${spokenDate(bill.dueDate)}. I am getting it ready and will ask you to approve the payment.`);
+    await startChore(bill.userId, `Pay my ${bill.payee} bill of ${usd(bill.amountCents)}, due ${bill.dueDate}. ${process.env.BILL_INSTRUCTION_HINT ?? ""}`.trim(), { bill }).catch(async (e) => {
+      // A match with a chore the user already started: that chore covers this bill.
+      console.error(`[agent] bill chore not started: ${e.message.slice(0, 120)}`);
       await billStore.settleBill(bill.id, "open");
     });
   }
@@ -171,5 +279,5 @@ if (billStore && process.env.BILL_WATCH !== "off") {
   console.log("[agent] watching for due bills");
 }
 
-console.log(`[agent] listening on Telegram for user ${userId}, workspace ${workspaceDir}, confirmer ${process.env.CONFIRMER || "chat"}, store over ${via}`);
+console.log(`[agent] listening for every registered user. Workspaces ${billWorkspace} and ${webWorkspace}, confirmer ${process.env.CONFIRMER || "chat"}, store over ${via}`);
 await telegram.run();

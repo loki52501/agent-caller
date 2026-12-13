@@ -6,7 +6,7 @@ import pg from "pg";
 import { primitiveOf } from "../agent/primitives";
 import type { ChoreRequest, GateDecision, PaymentIntent, Receipt, Report, Step, Store } from "../contracts/types";
 
-export type Bill = { id: number; payee: string; amountCents: number; dueDate: string; status: string; notified: boolean };
+export type Bill = { id: number; userId: string; payee: string; amountCents: number; dueDate: string; status: string; notified: boolean };
 
 /** The passcode is hashed with a pepper that is never stored in the database. */
 export function passcodeHash(userId: string, digits: string, pepper = process.env.PASSCODE_PEPPER): string {
@@ -51,13 +51,13 @@ export class PgStore implements Store {
   }
 
   /** Open bills due within the next `days` days, soonest first. Overdue ones are included. */
-  async dueBills(userId: string, days = 7): Promise<Bill[]> {
+  async dueBills(userId: string | undefined, days = 7): Promise<Bill[]> {
     const r = await this.pool.query(
-      `select id, payee, amount_cents, to_char(due_date, 'YYYY-MM-DD') as due, status, notified_at is not null as notified
-         from bills where user_id = $1 and status = 'open' and due_date <= current_date + $2::int order by due_date`,
-      [userId, days],
+      `select id, user_id, payee, amount_cents, to_char(due_date, 'YYYY-MM-DD') as due, status, notified_at is not null as notified
+         from bills where ($1::text is null or user_id = $1) and status = 'open' and due_date <= current_date + $2::int order by due_date`,
+      [userId ?? null, days],
     );
-    return r.rows.map((x) => ({ id: Number(x.id), payee: x.payee, amountCents: x.amount_cents, dueDate: x.due, status: x.status, notified: x.notified }));
+    return r.rows.map((x) => ({ id: Number(x.id), userId: x.user_id, payee: x.payee, amountCents: x.amount_cents, dueDate: x.due, status: x.status, notified: x.notified }));
   }
 
   /** Adding the same payee and due date again updates the amount, so reading one statement twice is harmless. */

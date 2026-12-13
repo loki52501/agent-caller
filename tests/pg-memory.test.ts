@@ -9,7 +9,8 @@ try {
   // No .env here. The live suite skips itself.
 }
 const ready = Boolean(process.env.SMOL_DATABASE_URL && process.env.SMOL_DATABASE_URL_AGENT);
-const USER = "t_memory";
+// Both laptops run this against one database, so each run gets its own user.
+const USER = `t_memory_${Math.random().toString(36).slice(2, 8)}`;
 const cleanup = `delete from memories where user_id = '${USER}'; delete from chat_turns where user_id = '${USER}'; delete from users where id = '${USER}';`;
 
 describe("looksSecret", () => {
