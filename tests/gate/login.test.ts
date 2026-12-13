@@ -187,6 +187,17 @@ describe("needs_credentials", () => {
     expect((await needsCredentials(s.ctx, FIELDS)).credentials_filled).toBe(true);
   });
 
+  it("a site with a saved login is sent to the login tool, and nobody is asked", async () => {
+    const s = setup();
+    s.ctx.vault = { sites: { bayrent: { url: "http://bayrent.example", username: "u", password: "p" } } } as never;
+    const { sent } = useChannel((code) => [reply(code)]);
+    const r = await needsCredentials(s.ctx, FIELDS);
+    expect(r).toMatchObject({ credentials_filled: false });
+    expect(r.reason).toContain('login with site "bayrent"');
+    expect(sent).toEqual([]);
+    expect(s.ctx.loginRefused).toBeUndefined();
+  });
+
   it("direct call without a tool wrapper returns only filled and reason", async () => {
     const s = setup();
     useChannel((code) => [reply(code)]);
