@@ -32,4 +32,4 @@ https://docs.notte.cc/docs/llms-full/stay-signed-in.txt; notte-core 1.10.35 `not
 - `fill_card({ fields })` in `lib/agent/doer/tools.ts` + `card.ts`: refuses unless the gate approved this page's proposal; creates the Notte spend request for the
   approved payee and amount (test mode); waits for the user's approval (link goes to `ctx.sendApprovalLink`, never the model); fills placeholders only.
   The commit click is untouched and still behind `checkCommit`.
-- `ctx.sendApprovalLink` is not wired in `run.ts` (outside allowed edits scope was not needed; wire to the chat channel). Without it fill_card stops with needs_user.
+- `ctx.sendApprovalLink` is not wired in `run.ts` yet (wire it to the chat channel). Without it fill_card stops with needs_user.

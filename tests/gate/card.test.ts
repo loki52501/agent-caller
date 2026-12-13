@@ -18,7 +18,7 @@ function setup(approved: boolean, statuses: string[] = ["ready"]) {
   if (approved) {
     ctx.intent = intent;
     ctx.approval = { intentId: intent.id } as DoerCtx["approval"];
-    ctx.decision = { state: "approved", reasons: [] } as DoerCtx["decision"];
+    ctx.decision = { state: "approved", reasons: [] } as unknown as DoerCtx["decision"];
   }
   const sent: string[] = [];
   ctx.sendApprovalLink = async (u) => { sent.push(u); };
@@ -81,7 +81,7 @@ describe("fill_card", () => {
     const s = setup(false);
     await page.sessions.execute("s1", { type: "fill", selector: "#go", value: "Submit payment" });
     await (s.tools.observe.execute as (i: object, o: object) => Promise<unknown>)({}, { toolCallId: "t", messages: [] });
-    const r = await (s.tools.click.execute as (i: object, o: object) => Promise<{ blocked?: boolean }>)({ target: "#go" }, { toolCallId: "t", messages: [] });
+    const r = await (s.tools.click.execute as unknown as (i: object, o: object) => Promise<{ blocked?: boolean }>)({ target: "#go" }, { toolCallId: "t", messages: [] });
     expect(page.state.submits).toBe(0);
     expect(r).toMatchObject({ blocked: true });
   });
