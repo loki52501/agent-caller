@@ -8,12 +8,12 @@ const MONEY_SHOWN = /[$€£]\s?\d|\b\d[\d,]*\.\d{2}\s?(usd|eur|gbp)\b/i;
 const MONEY_OR_IRREVERSIBLE = /pay|send|transfer|cancel|unsubscri|terminat|disput|delet|close|purchas|buy|checkout|order|authori|refund|withdraw|wire|charge|deposit/i;
 
 /**
- * A booking or form "Confirm"/"Submit" with no money anywhere on the page moves no money, so it needs no payment approval.
- * Only confirm and submit qualify: a label that also names money or an irreversible change stays gated,
+ * A booking or form "Confirm"/"Submit"/"Book"/"Register" with no money anywhere on the page moves no money, so it needs no payment approval.
+ * Only those words qualify: a label that also names money or an irreversible change stays gated,
  * and so does any page that shows a price or has an amount field filled in.
  */
 function confirmsWithoutMoney(label: string, page: PageRead): boolean {
-  if (!/\b(confirm|submit)\b/i.test(label) || MONEY_OR_IRREVERSIBLE.test(label)) return false;
+  if (!/\b(confirm|submit|book|reserve|register|rsvp|sign ?up|enrol+)\b/i.test(label) || MONEY_OR_IRREVERSIBLE.test(label)) return false;
   return !page.amount?.trim() && !MONEY_SHOWN.test(page.text);
 }
 

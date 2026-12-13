@@ -97,6 +97,8 @@ describe("commit clicks that move no money", () => {
 
   it("lets Confirm booking through on a page that shows no money, with nothing proposed", async () => {
     expect((await checkCommit(ctx, async () => booking, "Confirm booking")).ok).toBe(true);
+    expect((await checkCommit(ctx, async () => booking, "Book appointment")).ok).toBe(true);
+    expect((await checkCommit(ctx, async () => booking, "Register")).ok).toBe(true);
   });
 
   it("still needs an approved payment once money shows on the page", async () => {
