@@ -62,7 +62,7 @@ export const runChore: RunChore = async (req, deps) => {
           error = e instanceof Error ? e.message : String(e);
         }
         report = await buildReport(ctx, error);
-        if (!shouldRetry(report, attempt)) {
+        if (!shouldRetry(report, attempt, Boolean(await store.findReceipt(req.runId)))) {
           if (attempt > 1) report = { ...report, summary: `${report.summary} (after ${attempt} attempts)` };
           break;
         }

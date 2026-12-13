@@ -65,6 +65,15 @@ describe("retry after a failed attempt", () => {
     expect(store.steps.some((s) => s.tool === "retry")).toBe(true);
   });
 
+  it("never retries once a receipt exists, even when the attempt ended failed", async () => {
+    const store = new MemoryStore();
+    await store.saveReceipt("r1", { receiptId: "C1", payee: "BayRent", amountCents: 100 });
+    script.push(finish("failed", "Receipt did not match."), finish("done", "never reached"));
+    const { report } = await run(store);
+    expect(prompts).toHaveLength(1);
+    expect(report.status).toBe("failed");
+  });
+
   it("never retries a refusal", async () => {
     script.push(finish("refused", "The gate said no."));
     const { report } = await run();
@@ -105,8 +114,8 @@ describe("mistake report", () => {
 
   it("only a plain failure under the attempt limit is retried", () => {
     const r = (status: Report["status"]): Report => ({ runId: "r", status, summary: "", ruleChecks: [] });
-    expect(shouldRetry(r("failed"), 1)).toBe(true);
-    expect(shouldRetry(r("failed"), 3)).toBe(false);
-    for (const s of ["done", "refused", "needs_user"] as const) expect(shouldRetry(r(s), 1)).toBe(false);
+    expect(shouldRetry(r("failed"), 1, false)).toBe(true);
+    expect(shouldRetry(r("failed"), 3, false)).toBe(false);
+    for (const s of ["done", "refused", "needs_user"] as const) expect(shouldRetry(r(s), 1, false)).toBe(false);
   });
 });

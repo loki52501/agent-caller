@@ -3,8 +3,9 @@ import type { Report, Step, Store } from "../../trust/contracts";
 
 export const MAX_ATTEMPTS = 3;
 
-/** Only a plain failure is worth another try. Refused, needs_user and done are final. */
-export const shouldRetry = (r: Report, attempt: number) => r.status === "failed" && attempt < MAX_ATTEMPTS;
+/** Only a plain failure is worth another try. Refused, needs_user and done are final, and so is any run that has a receipt. */
+export const shouldRetry = (r: Report, attempt: number, hasReceipt: boolean) =>
+  r.status === "failed" && attempt < MAX_ATTEMPTS && !hasReceipt;
 
 const short = (v: unknown, n = 240) => {
   const s = typeof v === "string" ? v : JSON.stringify(v);
