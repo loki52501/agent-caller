@@ -36,6 +36,16 @@ const EXTRA_COMMIT = /\b(register|sign ?up|book|reserve|rsvp|subscribe|enrol+|ap
 /** The trust policy's commit labels plus the ones a general web agent meets: booking, registering, signing up. */
 export const isCommitLabel = (label: string): boolean => isSensitiveLabel(label) || EXTRA_COMMIT.test(label.trim());
 
+/**
+ * A page with no amount field (pick a flight, a plan): the amount is $0 only when every chosen option's own row says
+ * so (No charge, Free, $0.00) and shows no price. Anything else is -1, which never matches an approval.
+ */
+export function chosenCents(chosen: string[] | undefined): number {
+  if (!chosen?.length) return -1;
+  const free = chosen.every((row) => /no charge|\bfree\b|\$\s?0(\.00)?\b/i.test(row) && !/\$\s?(0*[1-9]|0\.(0[1-9]|[1-9]))/.test(row));
+  return free ? 0 : -1;
+}
+
 export type CommitCtx = { runId: string; store: Store; intent?: PaymentIntent; approval?: Approval; formAtProposal?: string };
 
 /**
@@ -57,6 +67,6 @@ export async function checkCommit(ctx: CommitCtx, read: () => Promise<PageRead>,
     try { return (JSON.parse(page.form ?? "[]") as [string, string][]).map(([, v]) => String(v ?? "").trim().toLowerCase()); } catch { return []; }
   };
   const payeeOnPage = !!payee && (page.text.toLowerCase().includes(payee) || formValues().includes(payee));
-  const current = { payee: payeeOnPage ? ctx.intent!.payee : "", amountCents: parseCents(page.amount), currency: "USD" as const };
+  const current = { payee: payeeOnPage ? ctx.intent!.payee : "", amountCents: page.amount !== null ? parseCents(page.amount) : chosenCents(page.chosen), currency: "USD" as const };
   return authorizeCommit({ runId: ctx.runId, current, approval: ctx.approval }, ctx.store);
 }
