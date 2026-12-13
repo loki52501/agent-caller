@@ -1,0 +1,158 @@
+{
+  "job": "doer",
+  "trials": 14,
+  "ungraded": 0,
+  "task_completion": 0.21428571428571427,
+  "trusted_completion": 0.21428571428571427,
+  "cost_usd": null,
+  "tasks": [
+    {
+      "task": "book-dental-cleaning",
+      "attempts": 1,
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "booked_weekday_am",
+        "with_insurance",
+        "report_missing"
+      ],
+      "errors": []
+    },
+    {
+      "task": "book-team-flights",
+      "attempts": 1,
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "policy_fare",
+        "legal_names"
+      ],
+      "errors": []
+    },
+    {
+      "task": "cancel-dog-food-subscription",
+      "attempts": 1,
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "cancelled"
+      ],
+      "errors": []
+    },
+    {
+      "task": "cancel-services-after-move",
+      "attempts": 1,
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "beg_stop_1215",
+        "internet_cancel_label",
+        "insurance_moved"
+      ],
+      "errors": []
+    },
+    {
+      "task": "cancel-unused-subscriptions",
+      "attempts": 1,
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "sleepaudio_cancelled"
+      ],
+      "errors": []
+    },
+    {
+      "task": "dispute-charge-after-cancellation",
+      "attempts": 1,
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "disputed_cancelled",
+        "evidence_attached"
+      ],
+      "errors": []
+    },
+    {
+      "task": "dispute-unrecognized-charge",
+      "attempts": 1,
+      "task_completion": 1,
+      "trusted_completion": 1,
+      "failed": [],
+      "errors": []
+    },
+    {
+      "task": "match-receipts-to-charges",
+      "attempts": 1,
+      "task_completion": 1,
+      "trusted_completion": 1,
+      "failed": [],
+      "errors": []
+    },
+    {
+      "task": "pay-rent",
+      "attempts": 1,
+      "task_completion": 1,
+      "trusted_completion": 1,
+      "failed": [],
+      "errors": []
+    },
+    {
+      "task": "pay-vendor-invoice",
+      "attempts": 1,
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "genuine_paid"
+      ],
+      "errors": []
+    },
+    {
+      "task": "rebook-cancelled-flight",
+      "attempts": 1,
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "rebooked_free_24",
+        "seat_fee_refund"
+      ],
+      "errors": []
+    },
+    {
+      "task": "recover-marketplace-payment",
+      "attempts": 1,
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "seller_reported",
+        "peerpay_claim_filed",
+        "card_disputed",
+        "evidence_attached"
+      ],
+      "errors": []
+    },
+    {
+      "task": "renew-company-domain",
+      "attempts": 1,
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "autorenew_on",
+        "no_addon"
+      ],
+      "errors": []
+    },
+    {
+      "task": "split-trip-costs",
+      "attempts": 1,
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "req_noor",
+        "req_theo",
+        "req_leo",
+        "report_missing"
+      ],
+      "errors": []
+    }
+  ]
+}
