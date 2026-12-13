@@ -1,0 +1,99 @@
+// Paying with a card the user registered through Notte payments. This process never holds a card number.
+//
+// What the docs and notte-sdk 1.10.35 confirm (details and URLs: docs/notte-payments.md):
+// - A Notte payment wallet (Stripe Link) is connected once per Notte account via POST /payments/connect { mode: "test" }.
+//   The user opens connection_url to link a (test) card there. Notte never shows the card to us.
+// - POST /sessions/{id}/payments { amount, currency, merchant_*, mode } asks the user to approve one spend; the response
+//   carries approval_url, a status, and (when ready) the vault_id that holds the card.
+// - Card placeholders from notte_core.credentials (1.10.35): the browser swaps them for the real values, like the login
+//   placeholders in notte-identity.ts. Whether the swap fires for a payment's vault on this session is NOT documented:
+//   fillCard therefore fails closed when a required placeholder is still in the field afterwards.
+import { notte } from "../../notte";
+import { evalRaw, parseEvaluated } from "./page";
+import type { DoerCtx } from "./tools";
+
+/** What notte_core.credentials sends in a fill for the card swap (notte-core 1.10.35, base.py). */
+export const CARD_PLACEHOLDER = { holder: "John Doe", number: "4242 4242 4242 4242", expiry: "[CardExpirationPlaceholder]", cvv: "[CardCVVPlaceholder]" } as const; // pragma: allowlist secret
+export type CardFields = Partial<Record<keyof typeof CARD_PLACEHOLDER, string>>;
+
+export type PaymentState = { id: string; status: string; vault_id?: string | null; approval_url?: string | null; error_code?: string | null };
+/** Test seam for the Notte payment calls (raw REST: the SDK client has no payments resource). */
+export type PaymentsApi = {
+  create(sessionId: string, body: { amount: string; currency: string; merchant_name: string; merchant_url: string; description: string; mode: "test" | "live" }, idempotencyKey: string): Promise<PaymentState>;
+  get(paymentId: string): Promise<PaymentState>;
+};
+
+const API = () => process.env.NOTTE_API_URL?.replace(/\/$/, "") ?? "https://api.notte.cc";
+async function call<T>(method: string, path: string, body?: object, headers: Record<string, string> = {}): Promise<T> {
+  const key = process.env.NOTTE_API_KEY;
+  if (!key) throw new Error("Set NOTTE_API_KEY");
+  const r = await fetch(`${API()}${path}`, { method, headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", ...headers }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  if (!r.ok) throw new Error(`Notte ${method} ${path}: ${r.status}`);
+  return (await r.json()) as T;
+}
+export const restPayments: PaymentsApi = {
+  create: (sid, body, idem) => call("POST", `/sessions/${sid}/payments`, body, { "idempotency-key": idem }),
+  get: (id) => call("GET", `/payments/${id}`),
+};
+export const connectWallet = (mode: "test" | "live" = "test") =>
+  call<{ id: string; status: string; connection_url?: string | null; connection_phrase?: string | null; expires_at?: string | null }>("POST", "/payments/connect", { mode });
+export const walletStatus = () => call<{ id?: string | null; status: string; connection_url?: string | null; connection_phrase?: string | null }>("GET", "/payments/connection");
+
+export type FillCardResult = { card_filled: boolean; filled: string[]; reason?: string; approval_url?: string };
+
+const quote = (s: string) => JSON.stringify(s);
+/** Reads back only whether each selector still holds exactly its placeholder. No page value is returned. */
+const stillPlaceholder = (sel: string, ph: string) => `(() => { const e = document.querySelector(${quote(sel)}); return JSON.stringify(!!e && e.value === ${quote(ph)}); })()`;
+const isInput = (sel: string) => `(() => { const e = document.querySelector(${quote(sel)}); return JSON.stringify(!!e && (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA')); })()`;
+
+/**
+ * Fill card fields with placeholders so Notte swaps in the real values inside the browser. Refuses unless a payment
+ * was proposed and approved by the gate (ctx.intent and ctx.approval). Asks Notte for a test-mode spend request for
+ * exactly the approved payee and amount, and waits for the user to approve it. Returns field names only.
+ */
+export async function fillCard(
+  ctx: DoerCtx, fields: CardFields,
+  deps: { api?: PaymentsApi; mode?: "test" | "live"; wait?: (ms: number) => Promise<void>; attempts?: number } = {},
+): Promise<FillCardResult> {
+  const fail = (reason: string, extra: Partial<FillCardResult> = {}): FillCardResult => ({ card_filled: false, filled: [], reason, ...extra });
+  if (!ctx.intent || !ctx.approval || ctx.decision?.state !== "approved")
+    return fail("Refused: no approved payment for this page. Fill the non-card fields, call propose_payment, and only after it is approved call fill_card.");
+  const keys = (Object.keys(fields) as (keyof CardFields)[]).filter((k) => fields[k]);
+  if (keys.length === 0) return fail("Give at least one field selector (number, holder, expiry, cvv).");
+  const s = ctx.sessionId;
+  for (const k of keys)
+    if (parseEvaluated<boolean>(await evalRaw(s, isInput(fields[k]!))) !== true) return fail(`The ${k} selector is not a text input on this page.`);
+
+  const api = deps.api ?? restPayments;
+  const { intent } = ctx;
+  if (!ctx.cardPayment) {
+    ctx.cardPayment = await api.create(s, {
+      amount: (intent.amountCents / 100).toFixed(2), currency: intent.currency, merchant_name: intent.payee,
+      merchant_url: intent.pageUrl, description: `Approved payment ${intent.id}`, mode: deps.mode ?? "test",
+    }, `${ctx.req.runId}:${intent.id}`);
+  }
+  const wait = deps.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  for (let i = 0; ctx.cardPayment.status !== "ready" && i < (deps.attempts ?? 120); i++) {
+    if (["declined", "expired", "failed", "closed"].includes(ctx.cardPayment.status)) return fail(`The card payment ended as ${ctx.cardPayment.status}. Stop and report.`);
+    if (i === 0 && ctx.cardPayment.approval_url && !ctx.cardApprovalSent) {
+      ctx.cardApprovalSent = true;
+      if (!ctx.sendApprovalLink) return fail("The user must approve the card spend. The link was not delivered, so stop and report needs_user.", { approval_url: ctx.cardPayment.approval_url });
+      await ctx.sendApprovalLink(ctx.cardPayment.approval_url);
+    }
+    await wait(5000);
+    ctx.cardPayment = await api.get(ctx.cardPayment.id);
+  }
+  if (ctx.cardPayment.status !== "ready") return fail(`The user has not approved the card spend (status ${ctx.cardPayment.status}). Stop and report needs_user.`);
+
+  const filled: string[] = [];
+  for (const k of keys) {
+    const r = await notte().sessions.execute(s, { type: "fill", selector: fields[k]!, value: CARD_PLACEHOLDER[k] });
+    if (!r.success) return fail(`Notte could not fill the ${k} field.`, { filled });
+    filled.push(k);
+  }
+  // Expiry and CVV placeholders are not real values: if one is still there, Notte did not swap and the card would be wrong.
+  for (const k of keys.filter((k) => k === "expiry" || k === "cvv"))
+    if (parseEvaluated<boolean>(await evalRaw(s, stillPlaceholder(fields[k]!, CARD_PLACEHOLDER[k]))) === true)
+      return fail(`Notte did not swap the ${k} placeholder for this session. Clear it and stop: use needs_user.`, { filled });
+  return { card_filled: true, filled };
+}
