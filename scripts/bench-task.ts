@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { MemoryStore } from "../contracts/fakes";
+import { config } from "../lib/config";
 import { runChore } from "../lib/agent/doer/run";
 import { ChatConfirmer, parseAskThresholdCents } from "../lib/trust/confirmers/chat";
 
@@ -26,6 +27,11 @@ if (health.task !== values.task) {
   process.exit(2);
 }
 await fetch(`${world}/__reset`, { method: "POST" });
+
+// The bench world is pretend money and Kai's RULES.md sets when to ask (ChatConfirmer below). Our live caps
+// (MAX_PER_PAYMENT_USD, MAX_DAILY_USD, sized for the demo user's real approvals) would refuse its company invoices.
+config.trust.maxPerPaymentUsd = Number(process.env.BENCH_MAX_PER_PAYMENT_USD ?? 100_000);
+config.trust.maxDailyUsd = Number(process.env.BENCH_MAX_DAILY_USD ?? 1_000_000);
 
 const started = Date.now();
 const store = new MemoryStore();
