@@ -34,7 +34,7 @@ function setup() {
   mask.selectors = () => credentialBroker().maskSelectors("r1");
   const ctx: DoerCtx = {
     req: { runId: "r1", userId: "kai", instruction: "x", workspaceDir: "/nope", mode: "bench" },
-    sessionId: "s1", store, elements: new Map(), vault: { sites: {} }, mask,
+    sessionId: "s1", store, elements: new Map(), vault: { sites: {} }, mask, loginSettleMs: 0,
   };
   const tools = buildDoerTools(ctx, async () => { throw new Error("no gate"); });
   const call = (name: "observe" | "needs_credentials", input: object) =>
@@ -161,6 +161,30 @@ describe("needs_credentials", () => {
     expect(s.store.steps[1]).toMatchObject({ input: FIELDS, output: { credentials_filled: true, reason: "filled" } });
     expect(JSON.stringify(s.store.steps)).not.toContain("w0rd");
     expect(JSON.stringify(s.store.steps)).not.toContain("ice@x");
+  });
+
+  it("a wrong password asks again, and the third failed sign-in ends the run", async () => {
+    page = fakePage({ accept: (_u, p) => p === PAGE_PASS });
+    const s = setup();
+    let tries = 0;
+    useChannel((code) => [reply(code, PAGE_USER, ++tries < 3 ? "wrong-pass" : "still-wrong")]);
+    for (let i = 1; i <= 2; i++) {
+      const r = await needsCredentials(s.ctx, FIELDS);
+      expect(r.credentials_filled).toBe(false);
+      expect(r.reason).toMatch(/call needs_credentials again/i);
+      expect(s.ctx.loginRefused).toBeUndefined();
+    }
+    expect(await needsCredentials(s.ctx, FIELDS)).toMatchObject({ credentials_filled: false, reason: "3 sign-in tries did not work" });
+    expect(s.ctx.loginRefused).toBeDefined();
+  });
+
+  it("a right password after a wrong one signs in", async () => {
+    page = fakePage({ accept: (_u, p) => p === PAGE_PASS });
+    const s = setup();
+    let tries = 0;
+    useChannel((code) => [reply(code, PAGE_USER, ++tries === 1 ? "wrong-pass" : PAGE_PASS)]);
+    expect((await needsCredentials(s.ctx, FIELDS)).credentials_filled).toBe(false);
+    expect((await needsCredentials(s.ctx, FIELDS)).credentials_filled).toBe(true);
   });
 
   it("direct call without a tool wrapper returns only filled and reason", async () => {
