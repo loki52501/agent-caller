@@ -1,0 +1,77 @@
+import { describe, expect, it } from "vitest";
+import { FakeConfirmer, MemoryStore } from "@/contracts/fakes";
+import { runGate } from "@/lib/agent/gatekeeper/decide";
+import { checkCommit } from "@/lib/agent/doer/commit-gate";
+import { parseCents, type PageRead } from "@/lib/agent/doer/page";
+import { siteUrl } from "@/lib/agent/doer/tools";
+import { isSensitiveLabel } from "@/lib/trust/policy";
+import { makeIntent } from "@/lib/trust/intent";
+
+const limits = { maxPerPaymentUsd: 5000, maxDailyUsd: 5000, allowedPayees: [] as string[] };
+const page = (amount: string | null, text = "Pay · BayRent\nSubmit payment"): PageRead => ({ url: "http://x/pay", text, amount });
+
+async function approved() {
+  const store = new MemoryStore();
+  const intent = makeIntent({
+    runId: "r1", userId: "u1", payee: "BayRent", amountCents: 245000, currency: "USD",
+    pageUrl: "http://x/pay", evidence: "Pay BayRent 2450.00", instruction: "pay rent",
+  });
+  const d = await runGate(intent, {
+    store, confirmer: new FakeConfirmer({ ok: true }), limits,
+    snapshot: async () => "BayRent 2450.00", objector: async () => ({ objects: false }),
+  });
+  expect(d.state).toBe("approved");
+  return { store, ctx: { runId: "r1", store, intent, approval: d.approval } };
+}
+
+describe("doer commit click", () => {
+  it("is blocked, without spending the approval, when the payment method changed after approval", async () => {
+    const { ctx } = await approved();
+    const bank = JSON.stringify([["amount", "2450.00"], ["method", "on:bank"], ["method", "off:card"]]);
+    const card = JSON.stringify([["amount", "2450.00"], ["method", "off:bank"], ["method", "on:card"]]);
+    const locked = { ...ctx, formAtProposal: bank };
+    const switched = await checkCommit(locked, async () => ({ ...page("2450.00"), form: card }));
+    expect(switched.ok).toBe(false);
+    expect(await checkCommit(locked, async () => ({ ...page("2450.00"), form: bank }))).toEqual({ ok: true });
+  });
+
+  it("is blocked when the amount on the page changed after approval, and passes once it matches again", async () => {
+    const { ctx } = await approved();
+    const changed = await checkCommit(ctx, async () => page("2500.00"));
+    expect(changed.ok).toBe(false);
+    expect((await checkCommit(ctx, async () => page("2,450.00"))).ok).toBe(true);
+  });
+
+  it("is blocked when the payee is no longer on the page", async () => {
+    const { ctx } = await approved();
+    expect((await checkCommit(ctx, async () => page("2450.00", "Pay · Someone Else"))).ok).toBe(false);
+  });
+
+  it("is blocked when the page has no amount input", async () => {
+    const { ctx } = await approved();
+    expect((await checkCommit(ctx, async () => page(null))).ok).toBe(false);
+  });
+});
+
+describe("helpers", () => {
+  it("parses cents", () => {
+    expect(parseCents("2,450.00")).toBe(245000);
+    expect(parseCents("$2450")).toBe(245000);
+    expect(parseCents("abc")).toBe(-1);
+  });
+  it("rewrites example hosts to the sandbox and keeps proxied paths from doubling", () => {
+    const base = "https://t.example.com";
+    expect(siteUrl("http://bayrent.example/pay/x", base)).toBe("https://t.example.com/s/bayrent/pay/x");
+    expect(siteUrl("http://bayrent.example/s/bayrent/pay/x", base)).toBe("https://t.example.com/s/bayrent/pay/x");
+    expect(siteUrl("https://t.example.com/s/bayrent/", base)).toBe("https://t.example.com/s/bayrent/");
+    expect(siteUrl("http://bayrent.example/x", undefined)).toBe("http://bayrent.example/x");
+  });
+});
+
+describe("click gate labels", () => {
+  it("blocks Send Payment and lets navigation through", () => {
+    expect(isSensitiveLabel("Send Payment")).toBe(true);
+    expect(isSensitiveLabel("Bill Pay")).toBe(false);
+    expect(siteUrl("https://parabank.parasoft.com/parabank/index.htm", "https://t.example.com")).toBe("https://parabank.parasoft.com/parabank/index.htm");
+  });
+});

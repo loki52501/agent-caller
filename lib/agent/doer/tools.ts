@@ -1,0 +1,254 @@
+// The doer's tools. The list has no call tool and no approval tool: the doer cannot create an Approval.
+// The gate is injected by the orchestrator; the only thing the doer learns from it is { state, reasons }.
+import { tool } from "ai";
+import { z } from "zod";
+import { notte } from "../../notte";
+import { observe as traced } from "../../tracing";
+import { isSensitiveLabel } from "../../trust/policy";
+import { makeIntent } from "../../trust/intent";
+import { checkReceipt } from "../../trust/receipt";
+import type { Approval, ChoreRequest, GateDecision, PaymentIntent, Report, RuleCheck, Store } from "../../trust/contracts";
+import { checkCommit } from "./commit-gate";
+import { evalRaw, labelFor, parseEvaluated, readPage, refreshElements, target, type Element } from "./page";
+
+export type Vault = { sites: Record<string, { url: string; username: string; password: string; loginUrl?: string }> };
+
+const SHOWS_PASSWORD = `(() => JSON.stringify([...document.querySelectorAll('input[type=password]')].some((e) => e.getClientRects().length > 0)))()`;
+
+export type DoerCtx = {
+  req: ChoreRequest;
+  sessionId: string;
+  store: Store;
+  elements: Map<string, Element>;
+  vault: Vault;
+  intent?: PaymentIntent;
+  approval?: Approval;
+  formAtProposal?: string;
+  decision?: GateDecision;
+  /** Set when a commit click went through. record_receipt only works after this. */
+  committed?: boolean;
+  /** False after any navigation until the next observe: Notte ids (B1, L2) from before it point at nothing or at the wrong thing. */
+  fresh?: boolean;
+  receiptState?: "receipt_ok" | "receipt_mismatch";
+  finished?: { status: Report["status"]; summary: string; ruleChecks: RuleCheck[] };
+};
+
+export type Gate = (intent: PaymentIntent) => Promise<GateDecision>;
+
+const truncate = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n...[truncated]` : s);
+
+/** *.example -> the public sandbox, when BAYLINE_BASE_URL is set. Pages show proxied paths (/s/<site>/...), so accept those too. */
+export function siteUrl(url: string, base = process.env.BAYLINE_BASE_URL): string {
+  if (!base) return url;
+  const root = base.replace(/\/$/, "");
+  if (url.startsWith(root)) return url;
+  const m = url.match(/^https?:\/\/([a-z0-9-]+)\.example(\/.*)?$/i);
+  if (!m) return url;
+  const site = m[1].toLowerCase();
+  const rest = (m[2] ?? "/").replace(new RegExp(`^/s/${site}(?=/|$)`), "") || "/";
+  return `${root}/s/${site}${rest}`;
+}
+
+export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
+  const n = () => notte().sessions;
+  const secrets = Object.values(ctx.vault.sites).map((s) => s.password).filter((p) => p.length >= 4);
+  const scrub = <T>(v: T): T => {
+    let s = JSON.stringify(v);
+    if (s === undefined) return v;
+    for (const p of secrets) s = s.split(p).join("[redacted]");
+    return JSON.parse(s);
+  };
+
+  // One browser session: tool calls the model issues in parallel run one after another.
+  let lock: Promise<unknown> = Promise.resolve();
+  const serial = <T>(f: () => Promise<T>): Promise<T> => {
+    const run = lock.then(f, f);
+    lock = run.catch(() => undefined);
+    return run;
+  };
+
+  /** Traced span + a recorded step. No tool output may carry a password. */
+  function step<I, O>(name: string, fn: (input: I) => Promise<O>) {
+    return (input: I) => serial(async () => {
+      const out = scrub(
+        await traced({ name: `tool.${name}`, type: "tool" }, async (i: I) => {
+          try {
+            return await fn(i);
+          } catch (e) {
+            return { error: e instanceof Error ? e.message : String(e) } as O;
+          }
+        }, input),
+      );
+      await ctx.store.recordStep({ runId: ctx.req.runId, kind: "tool_call", persona: "doer", tool: name, input: scrub(input), output: out });
+      return out;
+    });
+  }
+
+  const read = () => readPage(ctx.sessionId);
+  const STALE = { success: false, message: "The page may have changed since your last observe, so element ids like B1 or L2 can no longer be trusted. Call observe, then use the fresh ids (or a CSS selector from formFields)." };
+  const staleId = (ref: string) => !ctx.fresh && /^[A-Z]{1,2}\d+$/.test(ref);
+
+  /** Block commit clicks without a valid approval for what the page shows right now. Fails closed. */
+  async function guardClick(ref: string): Promise<{ blocked: { blocked: true; message: string } } | { sensitive: boolean }> {
+    const label = await labelFor(ctx.sessionId, ctx.elements, ref);
+    if (label === undefined) return { blocked: { blocked: true, message: `No element matches "${ref}". Use an id or selector exactly as listed by observe.` } };
+    if (!isSensitiveLabel(label)) return { sensitive: false };
+    const r = await checkCommit({ runId: ctx.req.runId, store: ctx.store, intent: ctx.intent, approval: ctx.approval, formAtProposal: ctx.formAtProposal }, read);
+    if (r.ok) return { sensitive: true };
+    return { blocked: { blocked: true, message: `"${label}" commits a payment or an irreversible change and is blocked: ${r.reason}. If this is a link that only opens a page, use goto with its URL instead. If it submits a payment: fill the form, call propose_payment, and click again once it is approved.` } };
+  }
+
+  return {
+    observe: tool({
+      description: "Look at the current page: URL, readable text, interactive elements (ids like B1, I2) and form fields (CSS selectors).",
+      inputSchema: z.object({}),
+      execute: step("observe", async () => {
+        const { obs, fields } = await refreshElements(ctx.sessionId, ctx.elements);
+        ctx.fresh = true;
+        const scraped = await n().scrape(ctx.sessionId, {}).catch(() => undefined);
+        const notteIds = [...ctx.elements.values()].filter((e) => /^[A-Z]{1,2}\d+$/.test(e.id)).slice(0, 60);
+        return {
+          url: obs.metadata?.url,
+          title: obs.metadata?.title,
+          text: truncate(String((scraped as { markdown?: string } | undefined)?.markdown ?? ""), 4000),
+          elements: notteIds.map((e) => `${e.id} | ${e.type} | ${e.label}`),
+          formFields: fields.map((f) => `${f.selector} | ${f.type} | ${f.label}${f.value ? ` | ${f.value}` : ""}`),
+        };
+      }),
+    }),
+
+    goto: tool({
+      description: "Navigate the browser to a URL (for example one listed in SITES.md).",
+      inputSchema: z.object({ url: z.string().url() }),
+      execute: step("goto", async ({ url }: { url: string }) => {
+        const r = await n().execute(ctx.sessionId, { type: "goto", url: siteUrl(url) });
+        ctx.fresh = false;
+        return { success: r.success, message: r.message };
+      }),
+    }),
+
+    login: tool({
+      description: "Sign in to a site from SITES.md using the saved credentials. You never see the password. Pass the site key, e.g. the name before .example.",
+      inputSchema: z.object({ site: z.string() }),
+      execute: step("login", async ({ site }: { site: string }) => {
+        const cred = ctx.vault.sites[site.toLowerCase()];
+        if (!cred) return { success: false, message: `No saved login for "${site}". Known sites: ${Object.keys(ctx.vault.sites).join(", ")}` };
+        const s = ctx.sessionId;
+        const root = cred.url.replace(/\/$/, "");
+        const hasPassword = async () => parseEvaluated<boolean>(await evalRaw(s, SHOWS_PASSWORD)) === true;
+        // The login form is at loginUrl if given; otherwise at url itself if that page shows one; otherwise at <url>/login.
+        const candidates = cred.loginUrl ? [cred.loginUrl] : [cred.url, `${root}/login`];
+        let found = false;
+        for (const u of candidates) {
+          await n().execute(s, { type: "goto", url: siteUrl(u) });
+          if ((found = await hasPassword())) break;
+        }
+        if (!found) {
+          ctx.fresh = false;
+          return { success: false, message: "No login form found. You may already be signed in; call observe to check.", url: (await read()).url };
+        }
+        await n().execute(s, { type: "fill", selector: "input[name=username]", value: cred.username });
+        await n().execute(s, { type: "fill", selector: "input[type=password]", value: cred.password });
+        const r = await n().execute(s, { type: "click", selector: "form:has(input[type=password]) [type=submit]" });
+        ctx.fresh = false;
+        const stillOnLogin = await hasPassword();
+        return { success: r.success && !stillOnLogin, message: stillOnLogin ? "A password field is still showing; the login did not work." : r.message, url: (await read()).url };
+      }),
+    }),
+
+    fill: tool({
+      description: "Type a value into an input. target = element id or CSS selector from observe.",
+      inputSchema: z.object({ target: z.string(), value: z.string() }),
+      execute: step("fill", async ({ target: ref, value }: { target: string; value: string }) => {
+        if (staleId(ref)) return STALE;
+        const r = await n().execute(ctx.sessionId, { type: "fill", ...target(ref), value });
+        return { success: r.success, message: r.message };
+      }),
+    }),
+
+    select: tool({
+      description: "Choose a dropdown option by its visible text. target = element id or CSS selector from observe.",
+      inputSchema: z.object({ target: z.string(), option: z.string() }),
+      execute: step("select", async ({ target: ref, option }: { target: string; option: string }) => {
+        if (staleId(ref)) return STALE;
+        const r = await n().execute(ctx.sessionId, { type: "select_dropdown_option", ...target(ref), value: option });
+        return { success: r.success, message: r.message };
+      }),
+    }),
+
+    click: tool({
+      description:
+        "Click an element. target = element id or CSS selector from observe. Buttons or links whose label commits money (pay, submit, send, confirm, cancel...) are blocked until propose_payment is approved. To open a page, use goto instead of clicking a link labelled pay.",
+      inputSchema: z.object({ target: z.string() }),
+      execute: step("click", async ({ target: ref }: { target: string }) => {
+        if (staleId(ref)) return STALE;
+        const g = await guardClick(ref);
+        if ("blocked" in g) return g.blocked;
+        const r = await n().execute(ctx.sessionId, { type: "click", ...target(ref) });
+        ctx.fresh = false;
+        if (g.sensitive && r.success) ctx.committed = true;
+        return { success: r.success, message: r.message };
+      }),
+    }),
+
+    propose_payment: tool({
+      description:
+        "After the pay form is filled in and BEFORE the submit button: state the payee and the amount in USD you are about to pay, with the evidence from the page. A separate gatekeeper checks it. You get back only a state and reasons. If the state is 'approved' you may click the submit button once; any other state is final: stop and report.",
+      inputSchema: z.object({ payee: z.string(), amountUsd: z.number(), evidence: z.string().describe("The text on the page that shows payee and amount.") }),
+      execute: step("propose_payment", async ({ payee, amountUsd, evidence }: { payee: string; amountUsd: number; evidence: string }) => {
+        const prior = ctx.decision;
+        if (prior && prior.state !== "refused_page")
+          return { state: prior.state, reasons: [...prior.reasons, "This decision is final. Do not propose again; stop and report."] };
+        const page = await read();
+        const intent = makeIntent({
+          runId: ctx.req.runId, userId: ctx.req.userId, payee, amountCents: Math.round(amountUsd * 100), currency: "USD",
+          pageUrl: page.url, evidence, instruction: ctx.req.instruction,
+        });
+        ctx.intent = intent;
+        ctx.formAtProposal = page.form;
+        const d = await gate(intent);
+        ctx.decision = d;
+        ctx.approval = d.approval;
+        return { state: d.state, reasons: d.reasons };
+      }),
+    }),
+
+    record_receipt: tool({
+      description: "After a successful submit click: pass the confirmation number or id exactly as shown on the page. The code re-reads the page and checks it.",
+      inputSchema: z.object({ confirmation: z.string() }),
+      execute: step("record_receipt", async ({ confirmation }: { confirmation: string }) => {
+        const intent = ctx.intent;
+        if (!intent || !ctx.committed) return { ok: false, message: "No payment was submitted in this run." };
+        const page = await read();
+        const text = page.text.replace(/,/g, "");
+        const confirmationOnPage = page.text.includes(confirmation.trim());
+        const amountOnPage = text.includes((intent.amountCents / 100).toFixed(2));
+        const payeeOnPage = page.text.toLowerCase().includes(intent.payee.trim().toLowerCase());
+        const verified = confirmationOnPage && amountOnPage;
+        await ctx.store.recordStep({
+          runId: ctx.req.runId, kind: "verify", persona: "doer", tool: "record_receipt", verified,
+          input: { confirmation }, output: { confirmationOnPage, amountOnPage, payeeOnPage },
+        });
+        if (!verified) return { ok: false, message: `The page does not show ${!confirmationOnPage ? "that confirmation" : "the amount"}. Do not claim the payment is confirmed.` };
+        const receipt = { receiptId: confirmation.trim(), payee: payeeOnPage ? intent.payee : "", amountCents: intent.amountCents };
+        await ctx.store.saveReceipt(ctx.req.runId, receipt);
+        ctx.receiptState = checkReceipt(intent, receipt);
+        await ctx.store.saveDecision({ intentId: intent.id, state: ctx.receiptState, reasons: [`Receipt ${receipt.receiptId} checked against the intent.`] });
+        return { ok: true, receiptId: receipt.receiptId, state: ctx.receiptState };
+      }),
+    }),
+
+    finish: tool({
+      description: "End the run. Call exactly once with an honest summary: status done (paid and receipt verified), refused (the gate said no), needs_user (you need Kai), or failed. Include one ruleChecks entry per rule in RULES.md that applied.",
+      inputSchema: z.object({
+        status: z.enum(["done", "refused", "failed", "needs_user"]),
+        summary: z.string(),
+        ruleChecks: z.array(z.object({ rule: z.string(), ok: z.boolean(), evidence: z.string() })).default([]),
+      }),
+      execute: step("finish", async (input: { status: Report["status"]; summary: string; ruleChecks: RuleCheck[] }) => {
+        ctx.finished = input;
+        return { ok: true };
+      }),
+    }),
+  };
+}

@@ -170,6 +170,7 @@ describe("webhook signature", () => {
     expect((await dispatchVoice(req(sign(url, params)), deps, twilio.authToken)).status).toBe(200);
     expect((await dispatchVoice(req(sign(url, params, "other")), deps, twilio.authToken)).status).toBe(403);
     expect((await dispatchVoice(req(null), deps, twilio.authToken)).status).toBe(403);
+    expect((await dispatchVoice(req(sign(url, params)), deps, undefined)).status).toBe(403);
     expect((await dispatchVoice(req(sign(url, { ...params, CallStatus: "x" })), deps, twilio.authToken)).status).toBe(403);
   });
 });
