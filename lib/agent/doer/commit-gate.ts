@@ -1,5 +1,6 @@
 import type { Approval, PaymentIntent, Store } from "../../trust/contracts";
 import { authorizeCommit, type CommitResult } from "../../trust/commit";
+import { isSensitiveLabel } from "../../trust/policy";
 import { parseCents, type PageRead } from "./page";
 
 const MONEY_SHOWN = /[$€£]\s?\d|\b\d[\d,]*\.\d{2}\s?(usd|eur|gbp)\b/i;
@@ -15,6 +16,11 @@ function confirmsWithoutMoney(label: string, page: PageRead): boolean {
   if (!/\b(confirm|submit)\b/i.test(label) || MONEY_OR_IRREVERSIBLE.test(label)) return false;
   return !page.amount?.trim() && !MONEY_SHOWN.test(page.text);
 }
+
+const EXTRA_COMMIT = /\b(register|sign ?up|book|reserve|rsvp|subscribe|enrol+|apply|get tickets?|add to cart|place order)\b/i;
+
+/** The trust policy's commit labels plus the ones a general web agent meets: booking, registering, signing up. */
+export const isCommitLabel = (label: string): boolean => isSensitiveLabel(label) || EXTRA_COMMIT.test(label.trim());
 
 export type CommitCtx = { runId: string; store: Store; intent?: PaymentIntent; approval?: Approval; formAtProposal?: string };
 
