@@ -13,6 +13,7 @@ import { credentialBroker, hasCredentialChannel } from "../../trust/credentials/
 import { parallelSearch, searchKey } from "./web-search";
 import { postToKai } from "./chat";
 import { needsCredentials, signIn } from "./login";
+import { fillCard, type PaymentState } from "./card";
 import { personaInbox, type UserVault } from "../../notte-identity";
 import { labelFor, readPage, refreshElements, target, type Element } from "./page";
 
@@ -42,6 +43,11 @@ export type DoerCtx = {
   /** Test seam: how long ask_to_commit waits for the reply. */
   commitAskTtlMs?: number;
   decision?: GateDecision;
+  /** The Notte spend request for the approved intent (card wallet). Created once by fill_card. */
+  cardPayment?: PaymentState;
+  cardApprovalSent?: boolean;
+  /** Delivers Notte's card-approval link to the user privately (never to the model). */
+  sendApprovalLink?: (url: string) => Promise<void>;
   /** Set when a commit click went through. record_receipt only works after this. */
   committed?: boolean;
   /** False after any navigation until the next observe: Notte ids (B1, L2) from before it point at nothing or at the wrong thing. */
@@ -283,6 +289,17 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         ctx.decision = d;
         ctx.approval = d.approval;
         return { state: d.state, reasons: d.reasons };
+      }),
+    }),
+
+    fill_card: tool({
+      description:
+        "Checkout only, after propose_payment returned 'approved': fill the card fields from the user's Notte wallet. Give the CSS selector of each card input you can see (number, holder, expiry, cvv). You never see or type the card; Notte fills it inside the browser. Refused before approval. It does not submit: the pay button still needs the approved click.",
+      inputSchema: z.object({ fields: z.object({ number: z.string().optional(), holder: z.string().optional(), expiry: z.string().optional(), cvv: z.string().optional() }) }),
+      execute: step("fill_card", async ({ fields }: { fields: { number?: string; holder?: string; expiry?: string; cvv?: string } }) => {
+        const r = await fillCard(ctx, fields);
+        ctx.fresh = false;
+        return r;
       }),
     }),
 
