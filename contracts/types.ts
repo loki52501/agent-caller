@@ -157,6 +157,10 @@ export type ConverseDeps = {
   screenshot?: () => Promise<string>;
   /** Stops the chores running now by closing their browsers. Resolves with what to tell the user. */
   stopChore?: () => Promise<string>;
+  /** Sends the user a private link to sign in to a site in their own browser profile. Resolves with what to tell them. */
+  linkSite?: (site: string) => Promise<string>;
+  /** Sends the user the link to add a card to their payment wallet. Resolves with what to tell them. */
+  linkPayment?: () => Promise<string>;
   /** One line on the user's latest run. */
   status: () => Promise<string>;
 };

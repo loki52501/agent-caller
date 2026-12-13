@@ -18,7 +18,9 @@ import { createVapiSignup } from "../channels/vapi-signup";
 import { createSmsInbound } from "../channels/sms-inbound";
 import type { Confirmer, ConverseDeps, PaymentIntent } from "../contracts/types";
 import { runChore } from "../lib/agent/doer/run";
-import { stopSession } from "../lib/notte";
+import { startLoginSession, stopSession } from "../lib/notte";
+import { connectWallet, sharedWalletUser, walletStatus } from "../lib/agent/doer/card";
+import { createLinks } from "../agent/link";
 import { serveVoiceWebhooks } from "../lib/channels/voice/server";
 import { VoiceConfirmer } from "../lib/trust/confirmers/voice";
 import { openStore } from "../store/http";
@@ -232,6 +234,22 @@ const reach = createUserChannel({
 setUserChannel(reach.channel);
 intercepts.push(reach.intercept);
 
+// Linking a site or a card: the link goes to the user's own chat or phone, never to a model.
+const links = createLinks({
+  send: (userId, text) => reach.channel.send(userId, text),
+  profileFor: async (userId) => {
+    const { createIdentity } = await import("../lib/notte-identity");
+    return (await createIdentity(userId)).profileId;
+  },
+  startLogin: startLoginSession,
+  stopSession,
+  wallet: { status: walletStatus, connect: connectWallet },
+  walletOwner: sharedWalletUser,
+  mode: process.env.NOTTE_PAYMENT_MODE === "live" ? "live" : "test",
+  remember: (userId, key, value) => memory.remember(userId, { kind: "fact", key, value }),
+});
+intercepts.push(links.intercept);
+
 // The login handler is optional: it joins the intercepts when it is in the tree.
 try {
   const path = "../lib/trust/credentials/channel";
@@ -391,6 +409,8 @@ function depsFor(userId: string): ConverseDeps {
     addToChore: (addition) => addToChore(userId, addition),
     screenshot: () => screenshot(userId),
     stopChore: () => stopChore(userId),
+    linkSite: (site) => links.linkSite(userId, site),
+    linkPayment: () => links.linkPayment(userId),
     status: () => status(userId),
   };
 }
