@@ -4,6 +4,8 @@ Goal: by 15:00 PT, a browser agent that fills in a rent payment and cannot submi
 
 Code freeze is 17:00 PT. Lokesh owns evals, hosting, the database and the submission. You own everything in this file. The full picture is in `PLAN.md`.
 
+This file is the base brief. Every change to your task after 11:35 PT also arrives as a WhatsApp message that says what changed and why, so you never need to re-read this file to find the difference.
+
 ## Start here (15 minutes)
 
 1. Clone `https://github.com/loki52501/agent-caller.git`. It is `nottelabs/hackathon-boilerplate` plus our files.
