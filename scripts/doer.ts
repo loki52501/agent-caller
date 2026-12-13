@@ -1,14 +1,36 @@
 // Run the doer on a workspace. Without --approve the gate's confirmer declines, so nothing is paid.
-//   npx tsx --env-file=.env scripts/doer.ts --workspace <dir> --instruction-file <file> [--approve]
-import { readFileSync } from "node:fs";
+//   npx tsx --env-file=.env scripts/doer.ts --workspace <dir> --instruction-file <file> [--approve] [--chat-sim | --chat-sim-wrong]
+// --chat-sim answers a login request like a user would, from env SIM_USER and SIM_PASS (read once, never printed).
+// --steps-out <file> writes every recorded step as JSON.
+// --chat-sim-wrong answers with a wrong code three times.
+import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { FakeConfirmer, MemoryStore } from "../contracts/fakes";
 import { runChore } from "../lib/agent/doer/run";
+import { credentialBroker, setCredentialChannel } from "../lib/trust/credentials";
 
-const { values } = parseArgs({ options: { workspace: { type: "string" }, "instruction-file": { type: "string" }, approve: { type: "boolean", default: false } } });
+const { values } = parseArgs({ options: { workspace: { type: "string" }, "instruction-file": { type: "string" }, approve: { type: "boolean", default: false }, "chat-sim": { type: "boolean", default: false }, "chat-sim-wrong": { type: "boolean", default: false }, "steps-out": { type: "string" } } });
 if (!values.workspace || !values["instruction-file"]) {
   console.error("usage: scripts/doer.ts --workspace <dir> --instruction-file <file> [--approve]");
   process.exit(2);
+}
+
+if (values["chat-sim"] || values["chat-sim-wrong"]) {
+  const wrong = Boolean(values["chat-sim-wrong"]);
+  const [simUser, simPass] = [process.env.SIM_USER ?? "", process.env.SIM_PASS ?? ""];
+  setCredentialChannel({
+    async send(userId, text) {
+      console.log(`[chat -> user]\n${text}\n`);
+      const code = /LOGIN (\S{4})/.exec(text)?.[1] ?? "";
+      const sendCode = wrong ? (code === "AAAA" ? "BBBB" : "AAAA") : code;
+      for (let i = 0; i < (wrong ? 3 : 1); i++)
+        setTimeout(() => {
+          const r = credentialBroker().intercept({ userId, text: `LOGIN ${sendCode}\nuser: ${simUser}\npass: ${simPass}` });
+          console.log(`[user -> chat] LOGIN ${wrong ? "<wrong code>" : "<code>"} (user and pass lines not shown)\n[chat -> user] ${r.reply}`);
+        }, 200 * (i + 1));
+    },
+    async deleteMessage() { console.log("[chat] user's reply deleted"); },
+  });
 }
 
 const store = new MemoryStore();
@@ -27,5 +49,6 @@ const counts: Record<string, number> = {};
 for (const s of store.steps) counts[s.persona] = (counts[s.persona] ?? 0) + 1;
 console.log("\n== Steps per persona\n" + JSON.stringify(counts));
 if (process.env.DOER_TRACE) for (const s of store.steps) console.log(`[${s.persona}/${s.kind}] ${s.tool ?? ""} in=${JSON.stringify(s.input)?.slice(0, 200)} out=${JSON.stringify(s.output)?.slice(0, 300)}`);
+if (values["steps-out"]) writeFileSync(values["steps-out"], JSON.stringify(store.steps, null, 1));
 console.log("confirmer calls:", confirmer.calls.length);
 process.exit(0);
