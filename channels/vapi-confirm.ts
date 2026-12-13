@@ -27,8 +27,8 @@ export type VapiConfirmOptions = {
   pollMs?: number;
   /** An extra sentence for the approval call, such as the bill's due date. Built by code, never by a model. */
   noteFor?: (intent: PaymentIntent) => string | undefined;
-  /** Other webhooks served on the same port: return undefined to pass. */
-  extra?: (path: string, query: URLSearchParams, body: unknown) => Promise<{ status: number; json: unknown } | undefined>;
+  /** Other webhooks served on the same port: return undefined to pass. A form body arrives as a plain object. */
+  extra?: (path: string, query: URLSearchParams, body: unknown, headers: Record<string, string | string[] | undefined>) => Promise<{ status: number; json?: unknown; xml?: string } | undefined>;
 };
 
 type Pending = { intent: PaymentIntent; settle: (r: ConfirmResult) => void };
@@ -82,11 +82,14 @@ export function createVapiConfirm(opts: VapiConfirmOptions) {
       if (req.method !== "POST") return void res.writeHead(404).end();
       const chunks: Buffer[] = [];
       for await (const c of req) chunks.push(c as Buffer);
-      let out: { status: number; json: unknown } | undefined;
+      let out: { status: number; json?: unknown; xml?: string } | undefined;
       try {
-        const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
-        out = url.pathname === "/api/vapi/approve" ? await handleWebhook(url.searchParams.get("token"), body) : await opts.extra?.(url.pathname, url.searchParams, body);
+        const rawBody = Buffer.concat(chunks).toString("utf8");
+        const isForm = String(req.headers["content-type"] ?? "").includes("application/x-www-form-urlencoded");
+        const body = isForm ? Object.fromEntries(new URLSearchParams(rawBody)) : JSON.parse(rawBody || "{}");
+        out = url.pathname === "/api/vapi/approve" ? await handleWebhook(url.searchParams.get("token"), body) : await opts.extra?.(url.pathname, url.searchParams, body, req.headers);
         if (!out) return void res.writeHead(404).end();
+        if (out.xml !== undefined) return void res.writeHead(out.status, { "content-type": "text/xml" }).end(out.xml);
       } catch {
         // The body can hold the passcode, so nothing from it is logged.
         out = { status: 400, json: { error: "bad request" } };

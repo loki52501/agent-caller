@@ -14,6 +14,8 @@ export type VapiInboundOptions = {
   userForNumber: (number: string) => string | undefined | Promise<string | undefined>;
   nameOf?: (userId: string) => string | Promise<string>;
   depsFor: (userId: string) => ConverseDeps;
+  /** For a number with no account: an assistant to answer with, such as a sign-up offer. Undefined refuses the call. */
+  unknownCaller?: (number: string) => Promise<unknown | undefined>;
   /** Extra tools for the voice model, each a plain async function returning text. */
   extraTools?: Record<string, { description: string; run: (userId: string) => Promise<string> }>;
 };
@@ -125,7 +127,10 @@ export function createVapiInbound(opts: VapiInboundOptions) {
     if (path === "/api/vapi/inbound") {
       if (msg?.type !== "assistant-request") return { status: 200, json: {} };
       const userId = await opts.userForNumber(msg.call?.customer?.number ?? "");
-      if (!userId) return { status: 200, json: { error: "This number is not set up for this agent." } };
+      if (!userId) {
+        const offer = await opts.unknownCaller?.(msg.call?.customer?.number ?? "");
+        return { status: 200, json: offer ? { assistant: offer } : { error: "This number is not set up for this agent." } };
+      }
       return { status: 200, json: { assistant: await assistantFor(userId) } };
     }
     if (path === "/api/vapi/events") {

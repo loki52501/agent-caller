@@ -122,6 +122,47 @@ export function createAccounts(opts: {
       return { userId, telegramCode };
     },
 
+    /** True when an unused invite exists for this phone, so a call or text from it may start a sign-up. */
+    async hasInviteFor(phone: string): Promise<boolean> {
+      const r = await pool.query("select 1 from invites where phone = $1 and used_at is null and expires_at > $2", [normalizePhone(phone), now()]);
+      return Boolean(r.rowCount);
+    },
+
+    /**
+     * Creates the account for a phone we have just proven the person holds, by calling it ourselves.
+     * Used for sign-up by phone or text, where there is no web form and no texted code.
+     * The invite for that phone is spent in the same transaction.
+     */
+    async registerVerifiedPhone(input: { phone: string; name: string; passcode: string; dailyCapUsd: number }): Promise<{ userId: string; telegramCode: string }> {
+      const phone = normalizePhone(input.phone);
+      const name = input.name.trim();
+      if (name.length < 1 || name.length > 60) throw new RegistrationFailed("bad_input", "I did not catch your name.");
+      if (!Number.isFinite(input.dailyCapUsd) || input.dailyCapUsd < 0 || input.dailyCapUsd > 10_000) throw new RegistrationFailed("bad_input", "The daily limit must be between 0 and 10,000 dollars.");
+      validatePasscode(input.passcode);
+      const userId = `u_${randomBytes(6).toString("hex")}`;
+      const telegramCode = randomBytes(5).toString("hex");
+      const db = await pool.connect();
+      try {
+        await db.query("begin");
+        const spent = await db.query(
+          "update invites set used_at = now() where id = (select id from invites where phone = $1 and used_at is null and expires_at > now() order by id limit 1 for update) returning id",
+          [phone],
+        );
+        if (spent.rowCount !== 1) throw new RegistrationFailed("invite_invalid", "There is no open invite for this phone number.");
+        await db.query("insert into users (id, name, pin_hash, daily_cap_cents) values ($1, $2, $3, $4)", [userId, name, passcodeHash(userId, input.passcode), Math.round(input.dailyCapUsd * 100)]);
+        await db.query("insert into identities (user_id, channel, address, verified_at) values ($1, 'voice', $2, now()), ($1, 'sms', $2, now())", [userId, phone]);
+        await db.query("insert into telegram_links (code_hash, user_id, expires_at) values ($1, $2, $3)", [sha(telegramCode), userId, new Date(now().getTime() + 7 * 86_400_000)]);
+        await db.query("commit");
+      } catch (e) {
+        await db.query("rollback").catch(() => {});
+        throw e;
+      } finally {
+        db.release();
+      }
+      await opts.afterCreate?.(userId).catch((e) => console.error(`[accounts] after-create step failed for ${userId}: ${(e as Error).message}`));
+      return { userId, telegramCode };
+    },
+
     /** The user sent this code to the bot from their own Telegram chat. Links the chat once. */
     async linkTelegram(code: string, chatId: string): Promise<string | undefined> {
       const r = await pool.query("update telegram_links set used_at = now() where code_hash = $1 and used_at is null and expires_at > now() returning user_id", [sha(code.trim())]);

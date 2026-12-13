@@ -13,6 +13,8 @@ import { sendSms, smsConfigFromEnv } from "../channels/sms";
 import { createTelegram, type Intercept } from "../channels/telegram";
 import { createVapiConfirm } from "../channels/vapi-confirm";
 import { createVapiInbound } from "../channels/vapi-inbound";
+import { createVapiSignup } from "../channels/vapi-signup";
+import { createSmsInbound } from "../channels/sms-inbound";
 import type { Confirmer, ConverseDeps, PaymentIntent } from "../contracts/types";
 import { runChore } from "../lib/agent/doer/run";
 import { serveVoiceWebhooks } from "../lib/channels/voice/server";
@@ -78,11 +80,38 @@ let confirmer: Confirmer;
 // When approval is by phone, the user is told the result by a call back too.
 let callBack: ((text: string, userId: string) => Promise<boolean>) | undefined;
 if (process.env.CONFIRMER === "vapi") {
+  // Sign-up with no web page: an invited number calls or texts, and the agent calls back to set the account up.
+  const signup = accounts
+    ? createVapiSignup({
+        accounts,
+        apiKey: env("VAPI_API_KEY"),
+        phoneNumberId: env("VAPI_PHONE_NUMBER_ID"),
+        publicBaseUrl: env("PUBLIC_BASE_URL"),
+        onRegistered: async ({ phone, name, telegramCode }) => {
+          const bot = process.env.TELEGRAM_BOT_USERNAME?.trim();
+          if (sms) await sendSms(sms, phone, `Welcome ${name.split(" ")[0]}. Your agent account is ready. Call or text this number any time.${bot ? ` To use Telegram too, open https://t.me/${bot}?start=${telegramCode}` : ""} I will never ask for your passcode by text.`);
+        },
+      })
+    : undefined;
+  // Texts in: a registered number reaches the talking model, an invited number gets the sign-up call.
+  const smsPath = "/api/sms/inbound";
+  const smsIn = sms && accounts
+    ? createSmsInbound({
+        authToken: env("TWILIO_AUTH_TOKEN"),
+        publicUrl: `${env("PUBLIC_BASE_URL").replace(/\/$/, "")}${smsPath}`,
+        userForNumber: userForPhone,
+        hasInvite: (n) => accounts.hasInviteFor(n).catch(() => false),
+        startSignup: (n) => signup!.callToSignUp(n),
+        converse: (userId, text) => converse({ userId, channel: "sms", text }, depsFor(userId)),
+        send: async (to, text) => void (await sendSms(sms, to, text)),
+      })
+    : undefined;
   // The phone is also a way in: calling the agent's number reaches the same talking model.
   const inbound = createVapiInbound({
     publicBaseUrl: env("PUBLIC_BASE_URL"),
     userForNumber: userForPhone,
     nameOf: async (userId) => (await contactOf(userId)).name,
+    unknownCaller: async (n) => signup?.offerFor(n),
     depsFor: (userId) => depsFor(userId),
     extraTools: { due_bills: { description: "The caller's bills that are due soon.", run: async (userId) => describeBills(await dueBills(userId)) } },
   });
@@ -97,7 +126,10 @@ if (process.env.CONFIRMER === "vapi") {
       const bill = billOfRun(intent);
       return bill ? `Your ${bill.payee} bill is due on ${spokenDate(bill.dueDate)}.` : undefined;
     },
-    extra: inbound.handle,
+    extra: async (path, query, body, headers) => {
+      if (path === smsPath && smsIn) return smsIn.handle(body as Record<string, string>, (headers["x-twilio-signature"] as string | undefined) ?? null);
+      return (await inbound.handle(path, query, body)) ?? (await signup?.handle(path, query, body));
+    },
   });
   await vapi.serve(8791);
   confirmer = vapi.confirmer;
