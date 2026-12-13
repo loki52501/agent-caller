@@ -1,0 +1,9 @@
+node_modules/
+# Runtime state. auth/ inside it is a full login to the WhatsApp account.
+.wa/
+auth/
+*.jsonl
+cursor.json
+cursor.json.tmp
+queue.md
+watcher.lock

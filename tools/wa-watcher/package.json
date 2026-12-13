@@ -1,0 +1,25 @@
+{
+  "name": "wa-watcher",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Feed one WhatsApp chat to a coding agent, one message at a time, and let the agent reply.",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "wa-watcher": "watcher.js",
+    "wa-send": "send.js"
+  },
+  "scripts": {
+    "start": "node watcher.js run",
+    "list-chats": "node watcher.js list-chats",
+    "status": "node watcher.js status",
+    "test": "node --test \"test/*.test.js\""
+  },
+  "dependencies": {
+    "baileys": "^7.2.1",
+    "pino": "^10.4.0",
+    "qrcode-terminal": "^0.12.0"
+  }
+}
