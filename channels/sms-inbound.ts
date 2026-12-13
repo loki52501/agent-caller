@@ -12,6 +12,8 @@ export type SmsInboundOptions = {
   userForNumber: (number: string) => Promise<string | undefined>;
   hasInvite: (number: string) => Promise<boolean>;
   startSignup: (number: string) => Promise<boolean>;
+  /** Called before the talking model, for replies that belong to something else, such as a form a chore asked for. */
+  intercept?: (m: { userId: string; text: string }) => Promise<{ consumed: boolean; reply?: string }>;
   converse: (userId: string, text: string) => Promise<string>;
   send: (to: string, text: string) => Promise<void>;
 };
@@ -37,6 +39,8 @@ export function createSmsInbound(opts: SmsInboundOptions) {
         const userId = await opts.userForNumber(from);
         if (userId) {
           if (LOOKS_SECRET.test(text)) return void (await opts.send(from, "Please do not text passcodes or passwords. I will never ask for one by text. Delete that message."));
+          const taken = await opts.intercept?.({ userId, text });
+          if (taken?.consumed) return void (taken.reply && (await opts.send(from, taken.reply)));
           return void (await opts.send(from, (await opts.converse(userId, text)).slice(0, 1200)));
         }
         if (await opts.hasInvite(from)) {

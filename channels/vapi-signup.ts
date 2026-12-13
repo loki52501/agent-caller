@@ -22,6 +22,8 @@ export type VapiSignupOptions = {
    * False: only numbers that were invited are offered sign-up, and everyone else is refused.
    */
   openSignup?: boolean;
+  /** One more sentence for the end of a successful sign-up call, such as a code to type into a chat. Built by code. */
+  closingFor?: (phone: string) => string | undefined;
   /** Sent after the account exists, for example the Telegram link by text. */
   onRegistered?: (r: { userId: string; phone: string; name: string; telegramCode: string }) => Promise<void>;
   fetch?: typeof fetch;
@@ -165,7 +167,8 @@ export function createVapiSignup(opts: VapiSignupOptions) {
       const r = await opts.accounts.registerVerifiedPhone({ phone: s.phone, name: String(a.name ?? ""), passcode: first, dailyCapUsd: Number(a.dailyCapUsd) });
       signups.delete(token);
       await opts.onRegistered?.({ ...r, phone: s.phone, name: String(a.name ?? "") }).catch(() => {});
-      return answer(calls, "Say: Your account is ready. You can call or text this number any time, and I am sending you a text with a link to connect Telegram. I will only pay anything after you approve it with your passcode. Goodbye. Then end the call.");
+      const closing = opts.closingFor?.(s.phone);
+      return answer(calls, `Say: Your account is ready. You can call or text this number any time. I will only pay anything after you approve it with your passcode. ${closing ?? "I am sending you a text with a link to connect Telegram."} Goodbye. Then end the call.`);
     } catch (e) {
       const why = e instanceof RegistrationFailed ? e.message : "Something went wrong on our side.";
       if (!(e instanceof RegistrationFailed)) console.error(`[signup] ${(e as Error).message}`);

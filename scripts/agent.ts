@@ -11,6 +11,7 @@ import { createTaskQueue } from "../agent/task-queue";
 import { createChatConfirm } from "../channels/chat-confirm";
 import { sendSms, smsConfigFromEnv } from "../channels/sms";
 import { createTelegram, type Intercept } from "../channels/telegram";
+import { createUserChannel, setUserChannel } from "../channels/user-channel";
 import { createVapiConfirm } from "../channels/vapi-confirm";
 import { createVapiInbound } from "../channels/vapi-inbound";
 import { createVapiSignup } from "../channels/vapi-signup";
@@ -34,7 +35,18 @@ const spokenDate = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateStr
 
 // Who is who. Accounts come from registration (identities in the database). The owner's chat and
 // phone from .env are also accepted for the seeded demo user, so the first user needs no sign-up.
-const accounts = process.env.SMOL_DATABASE_URL ? createAccounts({ sendSms: async (to, text) => void (sms && (await sendSms(sms, to, text))) }) : undefined;
+const accounts = process.env.SMOL_DATABASE_URL
+  ? createAccounts({
+      sendSms: async (to, text) => void (sms && (await sendSms(sms, to, text))),
+      // Every new user gets their own browser profile and password vault in Notte, however they signed up.
+      // Without this a user registered by phone had neither, so nothing could be saved for them.
+      afterCreate: async (userId) => {
+        const { createIdentity } = await import("../lib/notte-identity");
+        const id = await createIdentity(userId);
+        console.log(`[agent] Notte identity for ${userId}: profile ${id.profileId ? "yes" : "no"}, vault ${id.vaultId ? "yes" : "no"}`);
+      },
+    })
+  : undefined;
 const owner = { userId: process.env.AGENT_USER || "demo", chat: process.env.TELEGRAM_CHAT_ID?.trim(), phone: process.env.DEMO_USER_PHONE?.trim() };
 const last10 = (n: string) => n.replace(/\D/g, "").slice(-10);
 const userForChat = async (chatId: string) => (chatId === owner.chat ? owner.userId : await accounts?.userFor("telegram", chatId).catch(() => undefined));
@@ -51,10 +63,49 @@ const workspaceFor = (instruction: string, isBill: boolean) =>
   isBill || /\bparabank\b|\b(electric|electricity|water|gas|power|utility|rent)\b.*\bbill\b|\bbill pay\b|\bpay (my|the) .*bill\b/i.test(instruction) ? billWorkspace : webWorkspace;
 
 const intercepts: Intercept[] = [];
+
+// A Telegram chat nobody owns yet. The person sends their mobile number, the agent calls that number,
+// and the call reads out a short code to type back into the chat. Only the person holding the phone
+// hears the code, so a chat can never attach itself to someone else's account.
+const randomCode = () => String(Math.floor(1000 + Math.random() * 9000));
+const spokenCode = (c: string) => c.split("").join(", ");
+const pendingChats = new Map<string, { phone: string; code: string; at: number }>();
+const pendingFor = (phone: string) => [...pendingChats.values()].find((p) => last10(p.phone) === last10(phone) && Date.now() - p.at < 20 * 60_000);
+let startSignupCall: ((phone: string) => Promise<boolean>) | undefined;
+
+async function unknownChat(chatId: string, text: string): Promise<string> {
+  const agentNumber = process.env.TWILIO_PHONE_NUMBER?.trim();
+  const waiting = pendingChats.get(chatId);
+  if (waiting && text.replace(/\D/g, "") === waiting.code) {
+    const userId = await userForPhone(waiting.phone);
+    if (!userId) return "That number has no account yet. Finish the sign-up call first, then send the code again.";
+    await accounts?.linkTelegramTo(userId, chatId);
+    pendingChats.delete(chatId);
+    const { name } = await contactOf(userId);
+    return `Hi ${name.split(" ")[0] || "there"}, this chat is connected. Tell me what you need, for example: pay my electricity bill.`;
+  }
+  const phone = /^\+?[\d\s().-]{10,18}$/.test(text.trim()) ? text.replace(/[^\d+]/g, "") : undefined;
+  if (!phone) {
+    return `Hi, I am a personal agent. I do not know this chat yet. Send me your mobile number with the country code, like +14155550123, and I will call it to register you or to connect this chat to your account.${agentNumber ? ` You can also call or text me at ${agentNumber}.` : ""}`;
+  }
+  const normal = phone.startsWith("+") ? phone : `+${phone.length === 10 ? "1" : ""}${phone}`;
+  const code = randomCode();
+  pendingChats.set(chatId, { phone: normal, code, at: Date.now() });
+  const existing = await userForPhone(normal);
+  if (existing) {
+    const called = callBack ? await callBack(`This is your personal agent. Someone asked to connect a Telegram chat to your account. If that was you, type this code in the chat: ${spokenCode(code)}. Again: ${spokenCode(code)}. If it was not you, ignore this call.`, existing).catch(() => false) : false;
+    return called ? "That number already has an account. I am calling it now with a 4-digit code. Type the code here to connect this chat." : "I could not place the call just now. Send your number again in a minute.";
+  }
+  const started = startSignupCall ? await startSignupCall(normal).catch(() => false) : false;
+  return started
+    ? "I am calling that number now to set up your account. It takes about a minute. At the end I will read out a 4-digit code. Type it here to connect this chat."
+    : `I cannot register by chat right now.${agentNumber ? ` Call or text me at ${agentNumber} to register.` : ""}`;
+}
 const telegram = createTelegram({
   token: env("TELEGRAM_BOT_TOKEN"),
   userFor: userForChat,
   chatFor: async (userId) => (await contactOf(userId)).telegramChatId,
+  onUnknown: (chatId, text) => unknownChat(chatId, text),
   // A new user's first message is "/start <code>" from the link the registration page gave them.
   onStart: async (code, chatId) => {
     const userId = await accounts?.linkTelegram(code, chatId);
@@ -89,12 +140,18 @@ if (process.env.CONFIRMER === "vapi") {
         publicBaseUrl: env("PUBLIC_BASE_URL"),
         // Anyone may register by calling or texting, unless OPEN_SIGNUP=off, which limits it to invited numbers.
         openSignup: process.env.OPEN_SIGNUP !== "off",
+        // When the sign-up was started from a Telegram chat, the call ends by reading out the code for that chat.
+        closingFor: (phone) => {
+          const p = pendingFor(phone);
+          return p ? `To connect your Telegram chat, type this code there: ${spokenCode(p.code)}. Again: ${spokenCode(p.code)}.` : undefined;
+        },
         onRegistered: async ({ phone, name, telegramCode }) => {
           const bot = process.env.TELEGRAM_BOT_USERNAME?.trim();
           if (sms) await sendSms(sms, phone, `Welcome ${name.split(" ")[0]}. Your agent account is ready. Call or text this number any time.${bot ? ` To use Telegram too, open https://t.me/${bot}?start=${telegramCode}` : ""} I will never ask for your passcode by text.`);
         },
       })
     : undefined;
+  startSignupCall = signup ? (phone) => signup.startFor(phone) : undefined;
   // Texts in: a registered number reaches the talking model, an invited number gets the sign-up call.
   const smsPath = "/api/sms/inbound";
   const smsIn = sms && accounts
@@ -104,6 +161,7 @@ if (process.env.CONFIRMER === "vapi") {
         userForNumber: userForPhone,
         hasInvite: async (n) => signup!.openSignup || (await accounts.hasInviteFor(n).catch(() => false)),
         startSignup: (n) => signup!.startFor(n),
+        intercept: (m) => reach.intercept(m),
         converse: (userId, text) => converse({ userId, channel: "sms", text }, depsFor(userId)),
         send: async (to, text) => void (await sendSms(sms, to, text)),
       })
@@ -151,6 +209,20 @@ if (process.env.CONFIRMER === "vapi") {
   confirmer = chat.confirmer;
   intercepts.push(chat.intercept);
 }
+
+// How a running chore reaches its user: a message, a picture such as a browser screenshot, or a form to fill in.
+// Messages go to Telegram when the user has a chat, and by text to their phone otherwise. Pictures need Telegram.
+const reach = createUserChannel({
+  sendText: async (userId, text) => {
+    const c = await contactOf(userId);
+    if (c.telegramChatId) return telegram.sendToUser(userId, text).then(() => true, () => false);
+    if (c.phone && sms) return (await sendSms(sms, c.phone, text)).ok;
+    return false;
+  },
+  sendPhoto: (userId, image, caption) => telegram.sendPhotoToUser(userId, image, caption),
+});
+setUserChannel(reach.channel);
+intercepts.push(reach.intercept);
 
 // The login handler is optional: it joins the intercepts when it is in the tree.
 try {
