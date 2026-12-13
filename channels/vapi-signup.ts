@@ -68,7 +68,7 @@ export function createVapiSignup(opts: VapiSignupOptions) {
           {
             role: "system",
             content:
-              "The caller's number has no account. You asked whether they are here to register. If they say yes, call request_signup, then say what its result tells you to say and end the call. If they say no, or they wanted something else, say that this agent only works for registered numbers, say goodbye and end the call. If they ask what this is, say in one sentence: a personal agent that pays bills and runs errands for you, and only moves money after you approve it with a passcode. Do not collect any details on this call, and never ask for a passcode here. Keep every reply under two sentences.",
+              "The caller's number has no account. You asked whether they are here to register. If they say yes, call request_signup. When it returns, say the sentence in its result word for word, and only then end the call. Never end the call with only a goodbye. If they say no, or they wanted something else, say that this agent only works for registered numbers, say goodbye and end the call. If they ask what this is, say in one sentence: a personal agent that pays bills and runs errands for you, and only moves money after you approve it with a passcode. Do not collect any details on this call, and never ask for a passcode here. Keep every reply under two sentences.",
           },
         ],
         tools: [fn("request_signup", "The caller wants an account. Schedules a call back to their number.", `${base}/api/vapi/signup-offer?token=${token}`), { type: "endCall" }],
