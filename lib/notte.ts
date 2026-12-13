@@ -48,10 +48,23 @@ export async function ensureProfile(userId = "me"): Promise<string> {
   return profile.profile_id;
 }
 
+/**
+ * Notte's bot-check handling for real sites: it solves CAPTCHAs itself (actions wait for a solve in progress), runs real
+ * Chrome, and exits through a residential proxy. Sign-in and live runs share the same proxy country, so a site like
+ * LinkedIn sees the saved session come back from the same place. NOTTE_ADVANCED_STEALTH=1 adds Notte's advanced
+ * stealth, which our workspace must be approved for (it was not on 2026-12-13: sessions.start returned 403).
+ */
+export const antiBot = () => ({
+  solve_captchas: true,
+  browser_type: "chrome" as const,
+  proxies: [{ type: "notte" as const, country: (config.notte.proxyCountry ?? "us") as never, ...(config.notte.proxyCity ? { city: config.notte.proxyCity } : {}) }],
+  ...(process.env.NOTTE_ADVANCED_STEALTH === "1" ? { advanced_stealth: true } : {}),
+});
+
 const base = () => ({
   viewport_width: config.notte.viewport.width,
   viewport_height: config.notte.viewport.height,
-  solve_captchas: true,
+  ...antiBot(),
 });
 
 /**

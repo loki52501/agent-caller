@@ -5,7 +5,7 @@ import path from "node:path";
 import { generateText, hasToolCall, stepCountIs } from "ai";
 import { config } from "../../config";
 import { model } from "../../llm";
-import { embedUrl, notte, stopSession } from "../../notte";
+import { antiBot, embedUrl, notte, stopSession } from "../../notte";
 import { loadIdentity, userVault, type NotteIdentity } from "../../notte-identity";
 import { flushTraces, getCurrentTraceId, initTracing, observe, updateCurrentTrace } from "../../tracing";
 import type { GateDecision, PaymentIntent, Report, RunChore, Step } from "../../trust/contracts";
@@ -43,6 +43,8 @@ export const runChore: RunChore = async (req, deps) => {
       viewport_width: 1280, viewport_height: 800, idle_timeout_minutes: 5, max_duration_minutes: 20, tags: { purpose: "doer" },
       // A live run may hand the user the page to type their own card; a saved replay would keep it. Live View still works.
       record_session: req.mode === "bench",
+      // Real sites only: the benchmark world is a test site behind a tunnel and needs no bot handling.
+      ...(live ? antiBot() : {}),
       ...(identity.profileId && process.env.DOER_NO_PROFILE !== "1" ? { profile: { id: identity.profileId, persist: true } } : {}),
       ...(identity.vaultId ? { vault_id: identity.vaultId } : {}),
     });
