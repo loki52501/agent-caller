@@ -24,7 +24,11 @@ const env = (k: string) => {
   return v;
 };
 const userId = process.env.AGENT_USER || "demo";
-const workspaceDir = process.env.DEMO_WORKSPACE || "demo/parabank";
+// Two workspaces: the demo bank for bills, and the open web for everything else (search, lookups, bookings, sign-ups).
+const billWorkspace = process.env.DEMO_WORKSPACE || "demo/parabank";
+const webWorkspace = process.env.WEB_WORKSPACE || "demo/web";
+const workspaceFor = (instruction: string, isBill: boolean) =>
+  isBill || /\bparabank\b|\b(electric|electricity|water|gas|power|utility|rent)\b.*\bbill\b|\bbill pay\b|\bpay (my|the) .*bill\b/i.test(instruction) ? billWorkspace : webWorkspace;
 const { store, memory, via } = await openStore();
 const intercepts: Intercept[] = [];
 
@@ -124,7 +128,7 @@ const queue = createTaskQueue<{ bill?: Bill }>({
     const { id: runId, instruction } = task;
     const bill = task.meta?.bill;
     try {
-      const req = { runId, userId, instruction, workspaceDir, mode: "live" as const };
+      const req = { runId, userId, instruction, workspaceDir: workspaceFor(instruction, Boolean(bill)), mode: "live" as const };
       await store.startRun(req, { channel: "telegram" });
       const report = await runChore(req, { store, confirmer });
       await store.finishRun(report);
@@ -194,5 +198,5 @@ if (billStore && process.env.BILL_WATCH !== "off") {
   console.log("[agent] watching for due bills");
 }
 
-console.log(`[agent] listening on Telegram for user ${userId}, workspace ${workspaceDir}, confirmer ${process.env.CONFIRMER || "chat"}, store over ${via}`);
+console.log(`[agent] listening on Telegram for user ${userId}, workspaces ${billWorkspace} and ${webWorkspace}, confirmer ${process.env.CONFIRMER || "chat"}, store over ${via}`);
 await telegram.run();
