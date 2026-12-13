@@ -328,7 +328,9 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
           return { state: "not_proposed", reasons: [`A paid add-on is ticked and the user did not ask for it: ${extras.join("; ")}. Untick it (rules: no add-ons or upsells unless asked), observe, and propose again.`] };
         const intent = makeIntent({
           runId: ctx.req.runId, userId: ctx.req.userId, payee, amountCents: Math.round(amountUsd * 100), currency: "USD",
-          pageUrl: page.url, evidence, instruction: ctx.req.instruction,
+          pageUrl: page.url, instruction: ctx.req.instruction,
+          // Copied page text lists add-ons whether or not they are ticked; code adds what is actually ticked.
+          evidence: `${evidence}\n[Read by code from the page] Paid add-ons ticked: ${page.paidExtras?.length ? page.paidExtras.join("; ") : "none"}.`,
         });
         ctx.intent = intent;
         ctx.formAtProposal = page.form;
