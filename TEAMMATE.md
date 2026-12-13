@@ -236,7 +236,8 @@ Put these in `.env`. Names match `.env.example`.
 | `PUBLIC_BASE_URL` | Twilio webhook target | Your tunnel URL |
 | `DEMO_USER_PHONE` | The phone that rings in testing | Your own number |
 | `TRACEROOT_API_KEY` | So your runs show in our traceroot project | Lokesh sends it privately |
-| `DATABASE_URL` | Only from M4, when you switch off the fakes | Lokesh sends the `agent_rw` connection string privately |
+| `SMOLMACHINES_API_KEY`, `SMOLMACHINES_BASE_URL`, `SMOL_DB_PASSWORD` | Only from M4, when you switch off the fakes. They open the tunnel to the shared database | Lokesh sends them privately. Then `cd db && npm install && npm run tunnel`, see `db/README.md` |
+| `SMOL_DATABASE_URL` | The connection string, valid while the tunnel runs | `postgres://postgres:<SMOL_DB_PASSWORD>@127.0.0.1:55433/agent_caller` |
 | `MAX_PER_PAYMENT_USD`, `MAX_DAILY_USD`, `ALLOWED_PAYEES`, `APPROVAL_TIMEOUT_SEC` | The cap. Not secrets | Already in `.env.example` |
 
 Optional, only if you build the Vapi front door after M5: `VAPI_API_KEY`, `VAPI_PHONE_NUMBER_ID`, `VAPI_ASSISTANT_ID`.

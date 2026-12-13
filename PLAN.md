@@ -39,6 +39,7 @@ The store is Postgres on a smol machine. It runs in its own machine, `db`, separ
 
 - Why separate. The agent machine browses untrusted pages and gets checkpointed and rolled back. If Postgres lived there, a rollback would erase the record of a payment that already happened, and a hijacked agent could edit its own cap.
 - Grants. The agent connects as role `agent_rw`: insert on `steps`, `runs` and `suggestions`, read on its own user's rows, no access to `users.pin_hash`, no update on `daily_cap_cents`. Payments go through one SQL function that checks the cap and inserts the row.
+- Built and tested at 11:50: machine `agent-caller-db` on smol cloud, Postgres 16, database `agent_caller`. smol cloud has no raw TCP, so each laptop runs `db/tunnel.mjs`, which carries Postgres inside a WebSocket to a relay in the machine. See `db/README.md`.
 - Reach. One shared `db` machine on smol cloud, reached by both laptops, the agent machine and the bench containers. One database means one history, one cap ledger and one suggestions list for the team.
 - Because it is reachable from outside one laptop: strong passwords per role, TLS on, and the connection string only in `.env`, never in the repo, a trace or a recording.
 - Schema changes go through numbered files in `db/migrations/`, applied by one person (Lokesh), so two people never alter the same table at once.

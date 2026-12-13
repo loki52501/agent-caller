@@ -1,0 +1,15 @@
+{
+  "name": "agent-caller-db",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "provision": "node --env-file=../.env provision.mjs",
+    "tunnel": "node --env-file=../.env tunnel.mjs",
+    "migrate": "node --env-file=../.env migrate.mjs"
+  },
+  "dependencies": {
+    "pg": "^8.23.1",
+    "smolmachines": "^1.40.5",
+    "ws": "^8.23.2"
+  }
+}
