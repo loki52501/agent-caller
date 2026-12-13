@@ -140,12 +140,12 @@ describe("mistake report", () => {
 });
 
 describe("browser viewer for the monitoring console", { timeout: 20_000 }, () => {
-  it("records a read-only live view (no interactive=1) and keeps bench sessions recorded", async () => {
+  it("records a view-only live view (interactive=0) and keeps bench sessions recorded", async () => {
     script.push(finish("refused", "The gate said no."));
     const views: unknown[] = [];
     const store = Object.assign(new MemoryStore(), { setViewer: async (runId: string, v: unknown) => { views.push([runId, v]); } });
     await run(store);
-    expect(views).toEqual([["r1", { liveUrl: "https://viewer.notte.test/s1?mode=embed-minimal" }]]);
+    expect(views).toEqual([["r1", { liveUrl: "https://viewer.notte.test/s1?mode=embed-minimal&interactive=0" }]]);
     expect(fakeBrowser.lastStart?.record_session).toBe(true);
   });
 });

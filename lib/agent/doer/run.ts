@@ -111,13 +111,13 @@ function withAssumptions(instruction: string, report: Report): Report {
 type ViewerStore = { setViewer?(runId: string, v: { liveUrl?: string; replayUrl?: string }): Promise<void> };
 
 /**
- * Give the monitoring console a read-only live view of the doer's browser (no interactive=1, so it cannot be driven).
+ * Give the monitoring console a view-only live view of the doer's browser. interactive=0 is required: Notte's viewer allows input after one click when the flag is left out (docs.notte.cc/docs/llms-full/embed.txt).
  * Optional on the store; a failure never stops the chore.
  */
 async function recordViewer(store: unknown, runId: string, viewerUrl: string | null | undefined): Promise<void> {
   const setViewer = (store as ViewerStore).setViewer;
   if (!viewerUrl || typeof setViewer !== "function") return;
-  const liveUrl = `${viewerUrl}${viewerUrl.includes("?") ? "&" : "?"}mode=embed-minimal`;
+  const liveUrl = `${viewerUrl}${viewerUrl.includes("?") ? "&" : "?"}mode=embed-minimal&interactive=0`;
   await setViewer.call(store, runId, { liveUrl }).catch(() => {});
 }
 
