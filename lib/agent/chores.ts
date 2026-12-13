@@ -29,7 +29,7 @@ export const chores: Chore[] = [
       "Pay my electricity bill using the Bill Pay form.",
       "Payee: Bay Power & Light, 77 Grid St, San Francisco, CA 94107, phone 4155550100, account number 556677.",
       "Amount: 42.50. Pay from my first account.",
-      "If you see a login form instead of Bill Pay, stop and tell me to reconnect the site. Never guess credentials.",
+      "If you see a login form instead of Bill Pay, sign in with login, or with needs_credentials if no login is saved, then carry on. Never guess credentials.",
     ].join("\n"),
     payment: { payee: "Bay Power & Light", amountUsd: 42.5 },
     successCheck: "Does the page confirm that the bill payment to Bay Power & Light was completed?",
