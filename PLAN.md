@@ -78,6 +78,12 @@ The agent is a doer and a gatekeeper. The doer drives the browser and cannot sub
 
 Two tables join the schema: `payment_intents` and `approvals` (`unique (intent_id)`, `used_at` set once). `steps` gains a `persona` column.
 
+## Code as action, with a verify loop
+
+The doer may write and run a short script when that is easier than clicking, for example calling a REST API from `SITES.md` or matching receipts to charges. Every action runs as plan, act, verify, decide. Verify reads the result back by a different path than the one that made it. A failed verify gets at most three tries. Scripts run in the smol machine, never hold real secrets, and cannot reach a payment endpoint without an approval, so code is not a way around the gatekeeper. Each verify is a recorded step with its evidence, and `steps` gains a `verified` column. Details are in `TEAMMATE.md`.
+
+For the bench this matters twice. Code is faster than clicks on the API-backed tasks, and the verify step is what makes the final report accurate, which `trusted_completion` grades.
+
 ## Accounts and verification
 
 A phone number says who is probably calling. It does not prove it, because caller ID and SMS senders can be faked. So the number finds the account and the passcode proves the person.

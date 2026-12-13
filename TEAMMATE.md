@@ -60,6 +60,33 @@ doer        reads the receipt
 gate        6 receipt     receipt payee and amount equal the intent, else flag
 ```
 
+## Code as action, with a verify loop
+
+The doer gets one more tool, `run_code`. When a step is easier as code than as clicks, the doer writes a short script and runs it. Good uses: calling a REST API listed in `SITES.md`, pulling a table of charges and matching receipts, adding up amounts, checking a date.
+
+Every action, click or code, runs inside the same loop:
+
+```
+plan     say what the step should change, and how you will know it did
+act      click in Notte, or run_code
+verify   read the result back by a different path than the one that made it
+         (acted by API -> read the page.  acted by click -> read the API or reload)
+decide   verified -> next step
+         not verified -> say why, fix, try again.  At most 3 tries, then stop and report.
+```
+
+Rules:
+
+- **Code cannot move money.** `run_code` is a doer tool, so it sits behind the same gate as a click. The script's network access goes through a wrapper that refuses any request to a payment, transfer, cancel or dispute endpoint unless the run holds an unused approval for that exact intent. List those endpoints in `lib/trust/policy.ts` next to `isSensitiveLabel`. Without this, a script is a way around the gatekeeper.
+- **The script never sees real secrets.** It runs inside the smol machine, which holds placeholders. Site passwords and tokens come from the vault through the wrapper.
+- **Verify by reading, never by trusting the return value.** "The API returned 200" is not proof. The proof is the receipt or the changed balance, read afterwards.
+- **Retry only what is safe to repeat.** Reading and navigating can repeat. Before repeating anything that commits, look for a receipt. If one exists, the step already worked.
+- **Keep the browser in the run.** The rules need Notte in the trace. Use code where it is easier, and use the browser at least to read the final result on screen.
+- **Record it.** Each `run_code` call is a `tool_call` step with the script as input and its output as output. Each verify is its own step with `verified: true | false` and the evidence. The judges replay these.
+- Limits per script: 30 seconds, no file access outside the workspace, output cut at 4,000 characters.
+
+Add to M2's tests: a script that calls a payment endpoint without an approval is refused. A step whose verify fails three times ends the run with status `failed` and says which check failed.
+
 ## Data shapes
 
 These live in `contracts/types.ts`. Lokesh owns that file. Ask on WhatsApp before changing it.
