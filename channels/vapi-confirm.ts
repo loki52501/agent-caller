@@ -60,7 +60,7 @@ export function createVapiConfirm(opts: VapiConfirmOptions) {
         const verdict = await opts.store.checkPasscode(p.intent.userId, digits);
         if (verdict === "ok") {
           p.settle({ ok: true });
-          say = "The passcode is correct. Say: Approved. I will make the payment now. Goodbye. Then end the call.";
+          say = "The passcode is correct. Say: Approved. I am making the payment now. It takes about a minute. I will call you back when it is finished, or if there is a problem. Goodbye. Then end the call.";
         } else if (verdict === "locked") {
           p.settle({ ok: false, why: "locked" });
           say = "Too many wrong passcodes. Say: Approvals are locked for fifteen minutes and nothing was paid. Goodbye. Then end the call.";
@@ -164,5 +164,39 @@ export function createVapiConfirm(opts: VapiConfirmOptions) {
     },
   };
 
-  return { confirmer, serve, handleWebhook };
+  /**
+   * Calls the user to tell them how a chore ended: finished, stopped, or hit a problem.
+   * The words are built by code from the result. Returns false when the call could not be placed.
+   */
+  async function announce(text: string): Promise<boolean> {
+    const res = await http_("https://api.vapi.ai/call", {
+      method: "POST",
+      headers: { authorization: `Bearer ${opts.apiKey}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        phoneNumberId: opts.phoneNumberId,
+        customer: { number: opts.to },
+        assistant: {
+          name: "Chore result",
+          firstMessage: text,
+          maxDurationSeconds: 90,
+          model: {
+            provider: "openai",
+            model: "gpt-4.1",
+            temperature: 0,
+            messages: [
+              {
+                role: "system",
+                content: `You called to report one result and you already said it: "${text}". If the caller asks, repeat it once in the same words. You cannot start, change or approve anything on this call. Then say goodbye and end the call.`,
+              },
+            ],
+            tools: [{ type: "endCall" }],
+          },
+        },
+      }),
+    });
+    if (!res.ok) console.error(`[vapi] could not place the result call: HTTP ${res.status}`);
+    return res.ok;
+  }
+
+  return { confirmer, serve, handleWebhook, announce };
 }
