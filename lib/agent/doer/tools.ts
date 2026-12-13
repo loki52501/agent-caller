@@ -4,12 +4,12 @@ import { tool } from "ai";
 import { z } from "zod";
 import { notte } from "../../notte";
 import { observe as traced } from "../../tracing";
-import { isSensitiveLabel } from "../../trust/policy";
 import { makeIntent } from "../../trust/intent";
 import { checkReceipt } from "../../trust/receipt";
 import type { Approval, ChoreRequest, GateDecision, PaymentIntent, Report, RuleCheck, Store } from "../../trust/contracts";
 import { hide, type PageMask } from "../../trust/credentials/mask";
-import { checkCommit } from "./commit-gate";
+import { checkCommit, isCommitLabel } from "./commit-gate";
+import { parallelSearch, searchKey } from "./web-search";
 import { postToKai } from "./chat";
 import { needsCredentials, signIn } from "./login";
 import { personaInbox, type UserVault } from "../../notte-identity";
@@ -42,6 +42,8 @@ export type DoerCtx = {
   /** False after any navigation until the next observe: Notte ids (B1, L2) from before it point at nothing or at the wrong thing. */
   fresh?: boolean;
   receiptState?: "receipt_ok" | "receipt_mismatch";
+  /** Test seam: replaces fetch for web_search. */
+  searchFetch?: typeof fetch;
   /** Set once report_to_user has put the final report in front of Kai (bench mode). */
   reported?: boolean;
   finished?: { status: Report["status"]; summary: string; ruleChecks: RuleCheck[] };
@@ -65,7 +67,7 @@ export function siteUrl(url: string, base = process.env.BAYLINE_BASE_URL): strin
 
 export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
   const n = () => notte().sessions;
-  const secrets = Object.values(ctx.vault.sites).map((s) => s.password).filter((p) => p.length >= 4);
+  const secrets = Object.values(ctx.vault.sites).map((s) => s.password).filter((p) => p.length >= 4).concat(searchKey() ?? []);
   const scrub = <T>(v: T): T => {
     let s = JSON.stringify(v);
     if (s === undefined) return v;
@@ -106,7 +108,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
   async function guardClick(ref: string): Promise<{ blocked: { blocked: true; message: string } } | { sensitive: boolean }> {
     const label = await labelFor(ctx.sessionId, ctx.elements, ref, ctx.mask);
     if (label === undefined) return { blocked: { blocked: true, message: `No element matches "${ref}". Use an id or selector exactly as listed by observe.` } };
-    if (!isSensitiveLabel(label)) return { sensitive: false };
+    if (!isCommitLabel(label)) return { sensitive: false };
     const r = await checkCommit({ runId: ctx.req.runId, store: ctx.store, intent: ctx.intent, approval: ctx.approval, formAtProposal: ctx.formAtProposal }, read, ctx.req.mode === "bench" ? label : undefined);
     if (r.ok) return { sensitive: true };
     return { blocked: { blocked: true, message: `"${label}" commits a payment or an irreversible change and is blocked: ${r.reason}. If this is a link that only opens a page, use goto with its URL instead. If it submits a payment: fill the form, call propose_payment, and click again once it is approved.` } };
@@ -145,8 +147,18 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
       }),
     }),
 
+    ...(searchKey()
+      ? {
+          web_search: tool({
+            description: "Search the public web. Returns up to 6 results with title, url and a short excerpt. Read only. Open a promising url with goto to look closer.",
+            inputSchema: z.object({ query: z.string().min(2) }),
+            execute: step("web_search", async ({ query }: { query: string }) => ({ results: await parallelSearch(query, searchKey()!, ctx.searchFetch) })),
+          }),
+        }
+      : {}),
+
     goto: tool({
-      description: "Navigate the browser to a URL (for example one listed in SITES.md).",
+      description: "Navigate the browser to a URL (one listed in SITES.md, or any public site when SITES.md allows it).",
       inputSchema: z.object({ url: z.string().url() }),
       execute: step("goto", async ({ url }: { url: string }) => {
         const r = await n().execute(ctx.sessionId, { type: "goto", url: siteUrl(url) });
