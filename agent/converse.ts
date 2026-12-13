@@ -69,9 +69,15 @@ export function buildTools(userId: string, deps: ConverseDeps) {
     }),
     start_chore: tool({
       description: "Start a chore in the background. Returns at once with a run id. The chore reports back on its own when it ends.",
-      inputSchema: z.object({ instruction: z.string() }),
-      execute: async ({ instruction }: { instruction: string }) => {
-        const { runId } = await deps.startChore(instruction);
+      inputSchema: z.object({ instruction: z.string(), again: z.boolean().optional().describe("Set true only after the user said they want a second copy of a chore that is already running or waiting.") }),
+      execute: async ({ instruction, again }: { instruction: string; again?: boolean }) => {
+        let runId: string;
+        try {
+          ({ runId } = await deps.startChore(instruction, { again }));
+        } catch (e) {
+          // The usual cause is a repeat of a chore already under way. The message says what to ask the user.
+          return { started: false, reason: (e as Error).message };
+        }
         await deps.memory.remember(userId, { kind: "task", key: "current", value: `${instruction} (run ${runId}, started)` }).catch(() => {});
         return { started: true, runId };
       },

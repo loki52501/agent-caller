@@ -5,6 +5,7 @@
 // CONFIRMER=vapi phones the user through Vapi and takes the passcode on the keypad (needs PUBLIC_BASE_URL -> port 8791).
 // CONFIRMER=voice does the same through Twilio (PUBLIC_BASE_URL -> port 8790). CONFIRMER=chat, the default, asks in the chat.
 import { converse } from "../agent/converse";
+import { createTaskQueue } from "../agent/task-queue";
 import { createChatConfirm } from "../channels/chat-confirm";
 import { createVapiConfirm } from "../channels/vapi-confirm";
 import { createVapiInbound } from "../channels/vapi-inbound";
@@ -62,14 +63,14 @@ if (process.env.CONFIRMER === "vapi") {
   const inbound = createVapiInbound({
     publicBaseUrl: env("PUBLIC_BASE_URL"),
     userForNumber: (n) => (n.replace(/\D/g, "").endsWith(env("DEMO_USER_PHONE").replace(/\D/g, "").slice(-10)) ? userId : undefined),
-    depsFor: () => ({ memory, startChore: (instruction) => startChore(instruction), status }),
+    depsFor: () => ({ memory, startChore, status }),
     extraTools: { due_bills: { description: "The caller's bills that are due soon.", run: async () => describeBills(await dueBills()) } },
   });
   const vapi = createVapiConfirm({
     store, apiKey: env("VAPI_API_KEY"), phoneNumberId: env("VAPI_PHONE_NUMBER_ID"), to: env("DEMO_USER_PHONE"), publicBaseUrl: env("PUBLIC_BASE_URL"),
     // When the payment is for a known bill, the approval call says when it is due.
     noteFor: (intent) => {
-      const bill = active.get(intent.runId)?.bill;
+      const bill = queue.list().find((t) => t.id === intent.runId)?.meta?.bill;
       return bill ? `Your ${bill.payee} bill is due on ${spokenDate(bill.dueDate)}.` : undefined;
     },
     extra: inbound.handle,
@@ -104,30 +105,32 @@ try {
 
 // The task runner. Each chore is its own subagent: one runChore with its own browser session,
 // its own doer and gatekeeper, its own trace. The talking model starts them and asks about them;
-// it never drives a browser itself.
+// it never drives a browser itself. Chores beyond the limit wait in the queue, and a request that
+// matches one already waiting or running is not started: the user is asked first.
 const MAX_PARALLEL = Number(process.env.MAX_PARALLEL_CHORES || 2);
-const active = new Map<string, { instruction: string; startedAt: number; bill?: Bill }>();
+const usd = (cents: number) => "$" + (cents / 100).toFixed(2);
 
-// Bills. Only the Postgres store knows about them; over HTTP (inside a smol machine) the scheduler is off.
+// Bills. Only the Postgres store knows about them; over HTTP (inside a smol machine) the watcher is off.
 const billStore = "dueBills" in store ? (store as unknown as PgStore) : undefined;
 const dueBills = async () => (billStore ? billStore.dueBills(userId, Number(process.env.BILL_LOOKAHEAD_DAYS || 3)) : []);
 const spokenDate = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
 const describeBills = (bills: Bill[]) =>
-  bills.length ? bills.map((b) => `${b.payee}, ${(b.amountCents / 100).toFixed(2)}, due ${spokenDate(b.dueDate)}`).join("; ") : "Nothing is due in the next few days.";
+  bills.length ? bills.map((b) => `${b.payee}, ${usd(b.amountCents)}, due ${spokenDate(b.dueDate)}`).join("; ") : "Nothing is due in the next few days.";
 
-async function startChore(instruction: string, bill?: Bill) {
-  if (active.size >= MAX_PARALLEL) throw new Error(`${active.size} chores are already running. Wait for one to finish, or ask for their status.`);
-  const runId = `live-${Date.now()}`;
-  active.set(runId, { instruction, startedAt: Date.now(), bill });
-  const req = { runId, userId, instruction, workspaceDir, mode: "live" as const };
-  await store.startRun(req, { channel: "telegram" });
-  void (async () => {
+const queue = createTaskQueue<{ bill?: Bill }>({
+  maxParallel: MAX_PARALLEL,
+  newId: () => `live-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+  run: async (task) => {
+    const { id: runId, instruction } = task;
+    const bill = task.meta?.bill;
     try {
+      const req = { runId, userId, instruction, workspaceDir, mode: "live" as const };
+      await store.startRun(req, { channel: "telegram" });
       const report = await runChore(req, { store, confirmer });
       await store.finishRun(report);
-      // A bill goes back to open after a failure, so the next look can try again. A refusal by the user closes it.
+      // A refusal by the user closes the bill. A failure leaves it for a person to look at.
       if (bill && billStore) await billStore.settleBill(bill.id, report.payment ? "paid" : report.status === "refused" ? "declined" : "failed");
-      const paid = report.payment ? ` Receipt ${report.payment.receiptId}: $${(report.payment.amountCents / 100).toFixed(2)} to ${report.payment.payee}.` : "";
+      const paid = report.payment ? ` Receipt ${report.payment.receiptId}: ${usd(report.payment.amountCents)} to ${report.payment.payee}.` : "";
       await memory.remember(userId, { kind: "task", key: "current", value: `${instruction}: ${report.status}. ${report.summary}`.slice(0, 400) }).catch(() => {});
       const lead =
         report.status === "done" ? "Your chore is finished." :
@@ -137,18 +140,30 @@ async function startChore(instruction: string, bill?: Bill) {
       await tellResult(`${lead} ${report.summary.slice(0, 500)}${paid}`);
     } catch (e) {
       console.error(`[agent] run ${runId} crashed: ${(e as Error).message}`);
+      if (bill && billStore) await billStore.settleBill(bill.id, "failed").catch(() => {});
       await tellResult("There was a problem and the chore stopped. Nothing further was done.");
-    } finally {
-      active.delete(runId);
     }
-  })();
-  return { runId };
+  },
+});
+
+/** Starts a chore, queues it, or refuses a repeat. The error text is written for the talking model to act on. */
+async function startChore(instruction: string, opts: { again?: boolean; bill?: Bill } = {}) {
+  const r = queue.submit(instruction, { again: opts.again, meta: { bill: opts.bill } });
+  if (r.kind === "duplicate") {
+    throw new Error(
+      `This looks the same as a chore that is already ${r.of.state === "running" ? "running" : "waiting"}: "${r.of.instruction.slice(0, 120)}". It was not started. Ask the user whether this is the same chore or a second one. Only if they say it is a second one, call start_chore again with again set to true.`,
+    );
+  }
+  if (r.kind === "queued") console.log(`[agent] queued at position ${r.position}: ${instruction.slice(0, 80)}`);
+  return { runId: r.task.id };
 }
 
 async function status() {
-  const running = [...active.values()].map((c) => `"${c.instruction.slice(0, 60)}" has been running for ${Math.round((Date.now() - c.startedAt) / 1000)} seconds`);
+  const tasks = queue.list();
+  const running = tasks.filter((t) => t.state === "running").map((t) => `"${t.instruction.slice(0, 60)}" has been running for ${Math.round((Date.now() - (t.startedAt ?? Date.now())) / 1000)} seconds`);
+  const waiting = tasks.filter((t) => t.state === "queued").map((t) => `"${t.instruction.slice(0, 60)}"`);
   const last = await store.latestRun(userId);
-  return running.length ? `Running now: ${running.join("; ")}. Most recent in the records: ${last}` : `Nothing is running. Most recent: ${last}`;
+  return [running.length ? `Running now: ${running.join("; ")}.` : "Nothing is running.", waiting.length ? `Waiting in the queue: ${waiting.join("; ")}.` : "", `Most recent in the records: ${last}`].filter(Boolean).join(" ");
 }
 
 // The bill watcher: when a bill is nearly due, start paying it. Nothing is paid without the approval call,
@@ -156,12 +171,12 @@ async function status() {
 async function lookForDueBills() {
   if (!billStore) return;
   for (const bill of await dueBills()) {
-    if (active.size >= MAX_PARALLEL) return;
     if (!(await billStore.claimBill(bill.id))) continue;
-    console.log(`[agent] bill due ${bill.dueDate}: ${bill.payee} ${(bill.amountCents / 100).toFixed(2)}, starting the chore`);
-    await say(`Your ${bill.payee} bill of ${(bill.amountCents / 100).toFixed(2)} is due on ${spokenDate(bill.dueDate)}. I am getting it ready and will call you to approve the payment.`);
-    await startChore(`Pay my ${bill.payee} bill of ${(bill.amountCents / 100).toFixed(2)}, due ${bill.dueDate}. ${process.env.BILL_INSTRUCTION_HINT ?? ""}`.trim(), bill).catch(async (e) => {
-      console.error(`[agent] could not start the bill chore: ${e.message}`);
+    console.log(`[agent] bill due ${bill.dueDate}: ${bill.payee} ${usd(bill.amountCents)}, starting the chore`);
+    await say(`Your ${bill.payee} bill of ${usd(bill.amountCents)} is due on ${spokenDate(bill.dueDate)}. I am getting it ready and will call you to approve the payment.`);
+    await startChore(`Pay my ${bill.payee} bill of ${usd(bill.amountCents)}, due ${bill.dueDate}. ${process.env.BILL_INSTRUCTION_HINT ?? ""}`.trim(), { bill }).catch(async (e) => {
+      // A match with a chore the user already started: that chore covers this bill.
+      console.error(`[agent] bill chore not started: ${e.message.slice(0, 120)}`);
       await billStore.settleBill(bill.id, "open");
     });
   }

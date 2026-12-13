@@ -140,8 +140,12 @@ export interface Memory {
 
 export type ConverseDeps = {
   memory: Memory;
-  /** Starts a chore in the background and returns its run id at once. */
-  startChore: (instruction: string) => Promise<{ runId: string }>;
+  /**
+   * Starts a chore in the background and returns its run id at once. It throws, with a message
+   * meant for the model, when the request matches a chore that is already waiting or running.
+   * `again: true` means the user confirmed they want a second one.
+   */
+  startChore: (instruction: string, opts?: { again?: boolean }) => Promise<{ runId: string }>;
   /** One line on the user's latest run. */
   status: () => Promise<string>;
 };
