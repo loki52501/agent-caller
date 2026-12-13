@@ -1,0 +1,13 @@
+node_modules
+.next
+.data
+.env
+.env.*
+!.env.example
+*.log
+next-env.d.ts
+tsconfig.tsbuildinfo
+artifacts
+.wa/
+.remember/
+jobs/
