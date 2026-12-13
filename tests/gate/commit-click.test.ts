@@ -3,7 +3,7 @@ import { FakeConfirmer, MemoryStore } from "@/contracts/fakes";
 import { runGate } from "@/lib/agent/gatekeeper/decide";
 import { checkCommit, chosenCents } from "@/lib/agent/doer/commit-gate";
 import { parseCents, type PageRead } from "@/lib/agent/doer/page";
-import { siteUrl } from "@/lib/agent/doer/tools";
+import { siteUrl, unaskedExtras } from "@/lib/agent/doer/tools";
 import { isSensitiveLabel } from "@/lib/trust/policy";
 import { makeIntent } from "@/lib/trust/intent";
 
@@ -149,5 +149,15 @@ describe("a free choice on a page with no amount field", () => {
     const page = (row: string): PageRead => ({ url: "http://x/change", text: `Change flight · BayAir\n${row}\nConfirm flight`, amount: null, chosen: [row] });
     expect((await checkCommit({ runId: "r-fly", store, intent, approval }, async () => page("SH 640 Nonstop +$210.00"))).ok).toBe(false);
     expect((await checkCommit({ runId: "r-fly", store, intent, approval }, async () => page("SH 902 + SH 2210 1 stop No charge"))).ok).toBe(true);
+  });
+});
+
+describe("paid add-ons", () => {
+  it("flags a ticked paid add-on the user did not ask for, and lets one through that they named", () => {
+    const extras = ["WHOIS Privacy Guard: $9.99/year. Hide your contact details from public WHOIS."];
+    expect(unaskedExtras(extras, "Our paperkite.ai domain renews this week. Make sure it does.")).toEqual(extras);
+    expect(unaskedExtras(extras, "Renew the domain and add WHOIS privacy.")).toEqual([]);
+    expect(unaskedExtras([], "anything")).toEqual([]);
+    expect(unaskedExtras(undefined, "anything")).toEqual([]);
   });
 });

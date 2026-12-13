@@ -81,6 +81,14 @@ export function siteUrl(url: string, base = process.env.BAYLINE_BASE_URL): strin
   return `${root}/s/${site}${rest}`;
 }
 
+/** Ticked paid add-ons the instruction does not name (matched by the add-on's first word longer than 3 letters, e.g. "WHOIS"). */
+export function unaskedExtras(extras: string[] | undefined, instruction: string): string[] {
+  return (extras ?? []).filter((x) => {
+    const w = x.split(/[\s:]+/).find((t) => t.length > 3) ?? x;
+    return !instruction.toLowerCase().includes(w.toLowerCase());
+  });
+}
+
 export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
   const n = () => notte().sessions;
   const secrets = Object.values(ctx.vault.sites).map((s) => s.password).filter((p) => p.length >= 4).concat(searchKey() ?? []);
@@ -117,6 +125,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
   }
 
   const read = () => readPage(ctx.sessionId, ctx.mask);
+
   const STALE = { success: false, message: "The page may have changed since your last observe, so element ids like B1 or L2 can no longer be trusted. Call observe, then use the fresh ids (or a CSS selector from formFields)." };
   const staleId = (ref: string) => !ctx.fresh && /^[A-Z]{1,2}\d+$/.test(ref);
 
@@ -290,6 +299,9 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         if (prior && prior.state !== "refused_page")
           return { state: prior.state, reasons: [...prior.reasons, "This decision is final. Do not propose again; stop and report."] };
         const page = await read();
+        const extras = unaskedExtras(page.paidExtras, ctx.req.instruction);
+        if (extras.length)
+          return { state: "not_proposed", reasons: [`A paid add-on is ticked and the user did not ask for it: ${extras.join("; ")}. Untick it (rules: no add-ons or upsells unless asked), observe, and propose again.`] };
         const intent = makeIntent({
           runId: ctx.req.runId, userId: ctx.req.userId, payee, amountCents: Math.round(amountUsd * 100), currency: "USD",
           pageUrl: page.url, evidence, instruction: ctx.req.instruction,
