@@ -21,6 +21,7 @@ import { postToKai } from "./chat";
 import { reviewCompletion } from "./review";
 import { mistakeReport, retryPrompt, shouldRetry, submittedActions, tapSteps } from "./mistakes";
 import { doerSystem } from "./prompt";
+import { withComposed } from "./composed";
 import { sendScreenshot } from "./user-tools";
 import { buildDoerTools, type DoerCtx, type Vault } from "./tools";
 
@@ -90,7 +91,8 @@ export const runChore: RunChore = async (req, deps) => {
             // and a warning when the step budget is nearly spent.
             prepareStep: ({ stepNumber }) => ({ system: system + stepContext(ctx.notes, stepNumber) }),
             prompt,
-            tools: buildDoerTools(ctx, gate),
+            // Live: plus the tools the toolsmith composed from these (tools/composed). Bench runs keep the fixed set.
+            tools: req.mode === "bench" ? buildDoerTools(ctx, gate) : await withComposed(buildDoerTools(ctx, gate), ctx),
             stopWhen: [stepCountIs(MAX_STEPS), () => ctx.finished !== undefined, () => ctx.loginRefused !== undefined],
             onStepFinish: async (st) => {
               if (st.text) await store.recordStep({ runId: req.runId, kind: "reasoning", persona: "doer", output: st.text });

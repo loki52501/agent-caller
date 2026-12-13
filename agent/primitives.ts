@@ -46,6 +46,11 @@ const BY_TOOL: Record<string, Primitive> = {
   lesson: "reinforce",
 };
 
+/** A tool composed from the ones above registers which primitive it is, so its steps are stamped like any other. */
+export function registerPrimitive(tool: string, primitive: Primitive): void {
+  BY_TOOL[tool] = primitive;
+}
+
 export function primitiveOf(step: Pick<Step, "kind" | "tool">): Primitive {
   if (step.kind === "verify") return "reinforce";
   if (step.tool && BY_TOOL[step.tool]) return BY_TOOL[step.tool];

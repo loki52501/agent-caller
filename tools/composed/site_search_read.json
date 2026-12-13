@@ -1,0 +1,48 @@
+{
+  "name": "site_search_read",
+  "description": "Use when a site has a search box and button and you want to open the site, run a query, and read the results page.",
+  "primitive": "act",
+  "params": [
+    {
+      "name": "url",
+      "description": "The site address to open before searching."
+    },
+    {
+      "name": "query",
+      "description": "The text to search for."
+    },
+    {
+      "name": "search_input",
+      "description": "CSS selector for the site's search text input."
+    },
+    {
+      "name": "search_button",
+      "description": "CSS selector for the site's search submit button."
+    }
+  ],
+  "steps": [
+    {
+      "tool": "goto",
+      "args": {
+        "url": "{{url}}"
+      }
+    },
+    {
+      "tool": "fill",
+      "args": {
+        "target": "{{search_input}}",
+        "value": "{{query}}"
+      }
+    },
+    {
+      "tool": "click",
+      "args": {
+        "target": "{{search_button}}"
+      }
+    },
+    {
+      "tool": "observe",
+      "args": {}
+    }
+  ]
+}
