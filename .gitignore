@@ -12,3 +12,6 @@ artifacts
 .remember/
 jobs/
 .bench/
+
+# Filled from .env at run time; never commit real logins
+demo/*/vault.json
