@@ -3,6 +3,7 @@
 // once, a payment is refused over the cap, three wrong passcodes lock the user.
 import { scryptSync } from "node:crypto";
 import pg from "pg";
+import { primitiveOf } from "../agent/primitives";
 import type { ChoreRequest, GateDecision, PaymentIntent, Receipt, Report, Step, Store } from "../contracts/types";
 
 /** The passcode is hashed with a pepper that is never stored in the database. */
@@ -65,8 +66,8 @@ export class PgStore implements Store {
   /** Fail-open: a lost step must never stop a chore, so a failed write is logged and dropped. */
   async recordStep(step: Step) {
     const insert = `
-      insert into steps (run_id, seq, kind, persona, tool, input, output, verified)
-      select $1, coalesce(max(seq), 0) + 1, $2, $3, $4, $5, $6, $7 from steps where run_id = $1`;
+      insert into steps (run_id, seq, kind, persona, tool, input, output, verified, primitive)
+      select $1, coalesce(max(seq), 0) + 1, $2, $3, $4, $5, $6, $7, $8 from steps where run_id = $1`;
     const args = [
       step.runId,
       step.kind,
@@ -75,6 +76,7 @@ export class PgStore implements Store {
       step.input === undefined ? null : JSON.stringify(step.input),
       step.output === undefined ? null : JSON.stringify(step.output),
       step.verified ?? null,
+      primitiveOf(step),
     ];
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
