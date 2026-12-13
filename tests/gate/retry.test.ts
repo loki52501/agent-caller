@@ -10,20 +10,35 @@ import { mistakeReport, shouldRetry } from "@/lib/agent/doer/mistakes";
 type Tools = Record<string, { execute: (input: unknown, opts: unknown) => Promise<unknown> }>;
 const script: Array<(tools: Tools) => Promise<void>> = [];
 const prompts: string[] = [];
+// A run left over from an earlier test (one that timed out) must not write into this test's prompts.
+let generation = 0;
 
 vi.mock("ai", async (orig) => ({
   ...(await orig<typeof import("ai")>()),
   generateText: vi.fn(async (o: { prompt: string; tools: Tools }) => {
+    const mine = generation;
+    const step = script.shift();
+    if (mine !== generation || !step) throw new Error("no scripted attempt left");
     prompts.push(o.prompt);
-    await script.shift()!(o.tools);
+    await step(o.tools);
     return { text: "" };
   }),
 }));
+const fakeBrowser = vi.hoisted(() => ({ sessionsStarted: 0 }));
 vi.mock("@/lib/notte", () => ({
-  notte: () => ({ sessions: { start: async () => ({ session_id: "s1" }), execute: async () => ({ success: true }) } }),
+  notte: () => ({ sessions: { start: async () => (fakeBrowser.sessionsStarted++, { session_id: "s1" }), execute: async () => ({ success: true }) } }),
   stopSession: async () => ({}),
 }));
 vi.mock("@/lib/llm", () => ({ model: () => ({}) }));
+// No tracing exporter: a configured traceroot key would make every run flush over the network.
+vi.mock("@/lib/tracing", () => ({
+  initTracing: () => {},
+  observe: (_o: unknown, fn: (...a: unknown[]) => unknown, ...args: unknown[]) => Promise.resolve(fn(...args)),
+  updateCurrentTrace: () => {},
+  updateCurrentSpan: () => {},
+  getCurrentTraceId: () => undefined,
+  flushTraces: async () => {},
+}));
 
 const finish = (status: Report["status"], summary: string, ruleChecks: Report["ruleChecks"] = []) => async (t: Tools) => {
   await t.finish.execute({ status, summary, ruleChecks }, {});
@@ -39,19 +54,22 @@ function workspace() {
 
 async function run(store = new MemoryStore()) {
   const { runChore } = await import("@/lib/agent/doer/run");
+  const before = fakeBrowser.sessionsStarted;
   const report = await runChore(
     { runId: "r1", userId: "u1", instruction: "pay rent", workspaceDir: workspace(), mode: "bench" },
     { store, confirmer: new FakeConfirmer({ ok: false, why: "declined" }) },
   );
+  expect(fakeBrowser.sessionsStarted, "the @/lib/notte mock did not apply, so a real Notte session was used").toBe(before + 1);
   return { report, store };
 }
 
 beforeEach(() => {
+  generation++;
   script.length = 0;
   prompts.length = 0;
 });
 
-describe("retry after a failed attempt", () => {
+describe("retry after a failed attempt", { timeout: 20_000 }, () => {
   it("retries a failure with the recorded mistakes in the next prompt, and the second attempt's result stands", async () => {
     script.push(finish("failed", "Could not find the pay form.", [{ rule: "R4 check balance", ok: false, evidence: "never opened the bank" }]));
     script.push(finish("needs_user", "Need Kai to confirm the unit."));
