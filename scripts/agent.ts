@@ -40,7 +40,7 @@ const telegram = createTelegram({
     }
     return { consumed: false };
   },
-  onMessage: (m) => converse({ userId: m.userId, channel: m.channel, text: m.text }, { memory, startChore, status }),
+  onMessage: (m) => converse({ userId: m.userId, channel: m.channel, text: m.text }, { memory, startChore, addToChore, status }),
 });
 const say = (text: string) => telegram.sendToUser(userId, text).catch((e) => console.error(`[agent] could not message the user: ${e.message}`));
 const sms = smsConfigFromEnv();
@@ -63,7 +63,7 @@ if (process.env.CONFIRMER === "vapi") {
   const inbound = createVapiInbound({
     publicBaseUrl: env("PUBLIC_BASE_URL"),
     userForNumber: (n) => (n.replace(/\D/g, "").endsWith(env("DEMO_USER_PHONE").replace(/\D/g, "").slice(-10)) ? userId : undefined),
-    depsFor: () => ({ memory, startChore, status }),
+    depsFor: () => ({ memory, startChore, addToChore, status }),
     extraTools: { due_bills: { description: "The caller's bills that are due soon.", run: async () => describeBills(await dueBills()) } },
   });
   const vapi = createVapiConfirm({
@@ -156,6 +156,14 @@ async function startChore(instruction: string, opts: { again?: boolean; bill?: B
   }
   if (r.kind === "queued") console.log(`[agent] queued at position ${r.position}: ${instruction.slice(0, 80)}`);
   return { runId: r.task.id };
+}
+
+/** An addition to a chore under way is merged in without asking. */
+async function addToChore(addition: string) {
+  const r = queue.amend(addition);
+  if (!r) return { added: "none" as const };
+  console.log(`[agent] addition ${r.kind === "merged" ? "merged into a waiting chore" : "queued as a follow-up"}: ${addition.slice(0, 80)}`);
+  return { added: r.kind, runId: r.task.id };
 }
 
 async function status() {

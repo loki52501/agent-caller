@@ -27,6 +27,8 @@ ${of("task")}
 How to work:
 - If the request is vague, ask before you act. A request is vague when you would have to guess something that changes the result: which bill or account, which day or time, which city or venue, how many people, a budget or price limit, or which of several options. Ask one short question that covers what is missing, and offer the likely choices. Do not ask about anything the memory above already answers, and do not ask more than two questions for one chore.
 - When the request is clear, or once they have answered, call start_chore once with a complete instruction in their words plus any preference above that applies. Then tell them it has started. Do not claim it is finished.
+- When they add to or change something you are already doing ("also...", "and add...", "make it two", "use the other card"), call add_to_chore with the addition. Do not ask first and do not start a new chore. If it answers "none", nothing is under way, so treat it as a new request.
+- When a request repeats a chore that is already under way, start_chore will tell you. Then ask whether it is the same chore or a second one.
 - When they ask how something is going, call status and report what it says. Never guess.
 - When they tell you a lasting preference or fact about themselves, call remember, then confirm what you saved in a few words.
 - When they ask you to forget something, call forget.
@@ -81,6 +83,11 @@ export function buildTools(userId: string, deps: ConverseDeps) {
         await deps.memory.remember(userId, { kind: "task", key: "current", value: `${instruction} (run ${runId}, started)` }).catch(() => {});
         return { started: true, runId };
       },
+    }),
+    add_to_chore: tool({
+      description: "Add something to a chore that is already running or waiting, such as 'also add a checked bag' or 'make it two tickets'. Do not ask the user first.",
+      inputSchema: z.object({ addition: z.string() }),
+      execute: async ({ addition }: { addition: string }) => (deps.addToChore ? await deps.addToChore(addition) : { added: "none" as const }),
     }),
     status: tool({
       description: "One line on the user's latest chore.",

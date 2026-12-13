@@ -71,5 +71,25 @@ export function createTaskQueue<M = unknown>(opts: { maxParallel: number; run: (
     return task.state === "running" ? { kind: "started", task } : { kind: "queued", task, position: tasks.filter((t) => t.state === "queued").indexOf(task) + 1 };
   }
 
-  return { submit, list: () => tasks.map((t) => ({ ...t })) };
+  /**
+   * Adds to a chore that is already under way, without asking the user.
+   * A chore still waiting takes the addition into its own instruction. A chore already running
+   * cannot be changed mid-flight, so the addition becomes a follow-up that runs right after it.
+   * With no id, the most recent chore is used. Returns undefined when nothing is under way.
+   */
+  function amend(addition: string, taskId?: string): { kind: "merged" | "follow_up"; task: Task<M> } | undefined {
+    const target = taskId ? tasks.find((t) => t.id === taskId) : tasks[tasks.length - 1];
+    if (!target) return undefined;
+    if (target.state === "queued") {
+      target.instruction = `${target.instruction}\nAlso: ${addition}`;
+      return { kind: "merged", task: target };
+    }
+    const followUp: Task<M> = { id: newId(), instruction: `Following on from the chore "${target.instruction.slice(0, 200)}", which has just been done: ${addition}`, state: "queued", submittedAt: now(), meta: target.meta };
+    // Right behind its parent, ahead of unrelated chores that were already waiting.
+    tasks.splice(tasks.indexOf(target) + 1, 0, followUp);
+    pump();
+    return { kind: "follow_up", task: followUp };
+  }
+
+  return { submit, amend, list: () => tasks.map((t) => ({ ...t })) };
 }

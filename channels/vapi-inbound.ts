@@ -52,6 +52,7 @@ export function createVapiInbound(opts: VapiInboundOptions) {
         ],
         tools: [
           fn("start_chore", "Start a chore in the background. The caller is called back to approve any payment.", { instruction: { type: "string" }, again: { type: "boolean", description: "True only after the caller said they want a second copy of a chore already under way." } }, ["instruction"]),
+          fn("add_to_chore", "Add something to a chore already under way. Do not ask the caller first.", { addition: { type: "string" } }, ["addition"]),
           fn("status", "One line on the caller's chores."),
           fn("remember", "Save a lasting preference or fact about the caller.", { kind, key: { type: "string" }, value: { type: "string" } }, ["kind", "key", "value"]),
           fn("forget", "Remove one remembered item.", { kind, key: { type: "string" } }, ["kind", "key"]),

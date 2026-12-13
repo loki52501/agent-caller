@@ -146,6 +146,11 @@ export type ConverseDeps = {
    * `again: true` means the user confirmed they want a second one.
    */
   startChore: (instruction: string, opts?: { again?: boolean }) => Promise<{ runId: string }>;
+  /**
+   * Adds to a chore already under way, without asking the user. Resolves with how it was added,
+   * or with `none` when no chore is under way.
+   */
+  addToChore?: (addition: string) => Promise<{ added: "merged" | "follow_up" | "none"; runId?: string }>;
   /** One line on the user's latest run. */
   status: () => Promise<string>;
 };

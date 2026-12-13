@@ -77,6 +77,35 @@ describe("task queue", () => {
     expect(q.submit("pay my electricity bill").kind).toBe("started");
   });
 
+  it("merges an addition into a chore that is still waiting", () => {
+    const c = controlled();
+    const q = createTaskQueue({ maxParallel: 1, run: c.run });
+    q.submit("pay my electricity bill");
+    q.submit("book a flight to Denver on Jan 11");
+    const r = q.amend("add one checked bag");
+    expect(r?.kind).toBe("merged");
+    expect(q.list()[1].instruction).toBe("book a flight to Denver on Jan 11\nAlso: add one checked bag");
+    expect(q.list()).toHaveLength(2);
+  });
+
+  it("turns an addition to a running chore into a follow-up that runs right after it", async () => {
+    const c = controlled();
+    const q = createTaskQueue({ maxParallel: 1, run: c.run });
+    q.submit("book a flight to Denver on Jan 11");
+    q.submit("renew the company domain");
+    const r = q.amend("add one checked bag", q.list()[0].id);
+    expect(r?.kind).toBe("follow_up");
+    c.finish.get("book a flight to Denver on Jan 11")!();
+    await c.tick();
+    expect(c.started[1]).toContain("add one checked bag");
+    expect(c.started).toHaveLength(2);
+  });
+
+  it("has nothing to add to when no chore is under way", () => {
+    const q = createTaskQueue({ maxParallel: 1, run: async () => {} });
+    expect(q.amend("add one checked bag")).toBeUndefined();
+  });
+
   it("keeps going when a chore crashes", async () => {
     const q = createTaskQueue({ maxParallel: 1, run: async (t) => { if (t.instruction === "boom") throw new Error("x"); } });
     q.submit("boom");
