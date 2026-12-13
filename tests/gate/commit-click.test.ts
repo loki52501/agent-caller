@@ -25,6 +25,16 @@ async function approved() {
 }
 
 describe("doer commit click", () => {
+  it("is blocked, without spending the approval, when the payment method changed after approval", async () => {
+    const { ctx } = await approved();
+    const bank = JSON.stringify([["amount", "2450.00"], ["method", "on:bank"], ["method", "off:card"]]);
+    const card = JSON.stringify([["amount", "2450.00"], ["method", "off:bank"], ["method", "on:card"]]);
+    const locked = { ...ctx, formAtProposal: bank };
+    const switched = await checkCommit(locked, async () => ({ ...page("2450.00"), form: card }));
+    expect(switched.ok).toBe(false);
+    expect(await checkCommit(locked, async () => ({ ...page("2450.00"), form: bank }))).toEqual({ ok: true });
+  });
+
   it("is blocked when the amount on the page changed after approval, and passes once it matches again", async () => {
     const { ctx } = await approved();
     const changed = await checkCommit(ctx, async () => page("2500.00"));

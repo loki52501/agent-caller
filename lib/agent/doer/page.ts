@@ -3,7 +3,8 @@ import { notte } from "../../notte";
 import { LIST_FIELDS } from "./fields";
 
 export type Element = { id: string; type: string; label: string };
-export type PageRead = { url: string; text: string; amount: string | null };
+/** form: every form control's state (value, checked, selected), passwords left out. Locks the whole form at approval time. */
+export type PageRead = { url: string; text: string; amount: string | null; form?: string };
 
 /** Run JS in the page and return the raw string Notte gives back (a JSON-encoded value). */
 export async function evalRaw(sessionId: string, code: string): Promise<string | undefined> {
@@ -27,6 +28,8 @@ const READ_PAGE = `(() => JSON.stringify({
   url: location.href,
   text: document.body.innerText,
   amount: (document.querySelector('#amount, input[name=amount]') || {}).value ?? null,
+  form: JSON.stringify([...document.querySelectorAll('input:not([type=hidden]):not([type=password]),select,textarea')].map((e) =>
+    [e.name || e.id, e.type === 'radio' || e.type === 'checkbox' ? (e.checked ? 'on:' + e.value : 'off:' + e.value) : e.value])),
 }))()`;
 
 export async function readPage(sessionId: string): Promise<PageRead> {

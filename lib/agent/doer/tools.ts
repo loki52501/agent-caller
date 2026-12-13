@@ -23,6 +23,7 @@ export type DoerCtx = {
   vault: Vault;
   intent?: PaymentIntent;
   approval?: Approval;
+  formAtProposal?: string;
   decision?: GateDecision;
   /** Set when a commit click went through. record_receipt only works after this. */
   committed?: boolean;
@@ -92,7 +93,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
     const label = await labelFor(ctx.sessionId, ctx.elements, ref);
     if (label === undefined) return { blocked: { blocked: true, message: `No element matches "${ref}". Use an id or selector exactly as listed by observe.` } };
     if (!isSensitiveLabel(label)) return { sensitive: false };
-    const r = await checkCommit({ runId: ctx.req.runId, store: ctx.store, intent: ctx.intent, approval: ctx.approval }, read);
+    const r = await checkCommit({ runId: ctx.req.runId, store: ctx.store, intent: ctx.intent, approval: ctx.approval, formAtProposal: ctx.formAtProposal }, read);
     if (r.ok) return { sensitive: true };
     return { blocked: { blocked: true, message: `"${label}" commits a payment or an irreversible change and is blocked: ${r.reason}. If this is a link that only opens a page, use goto with its URL instead. If it submits a payment: fill the form, call propose_payment, and click again once it is approved.` } };
   }
@@ -204,6 +205,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
           pageUrl: page.url, evidence, instruction: ctx.req.instruction,
         });
         ctx.intent = intent;
+        ctx.formAtProposal = page.form;
         const d = await gate(intent);
         ctx.decision = d;
         ctx.approval = d.approval;
