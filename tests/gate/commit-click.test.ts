@@ -4,6 +4,7 @@ import { runGate } from "@/lib/agent/gatekeeper/decide";
 import { checkCommit } from "@/lib/agent/doer/commit-gate";
 import { parseCents, type PageRead } from "@/lib/agent/doer/page";
 import { siteUrl } from "@/lib/agent/doer/tools";
+import { isSensitiveLabel } from "@/lib/trust/policy";
 import { makeIntent } from "@/lib/trust/intent";
 
 const limits = { maxPerPaymentUsd: 5000, maxDailyUsd: 5000, allowedPayees: [] as string[] };
@@ -54,5 +55,13 @@ describe("helpers", () => {
     expect(siteUrl("http://bayrent.example/s/bayrent/pay/x", base)).toBe("https://t.example.com/s/bayrent/pay/x");
     expect(siteUrl("https://t.example.com/s/bayrent/", base)).toBe("https://t.example.com/s/bayrent/");
     expect(siteUrl("http://bayrent.example/x", undefined)).toBe("http://bayrent.example/x");
+  });
+});
+
+describe("click gate labels", () => {
+  it("blocks Send Payment and lets navigation through", () => {
+    expect(isSensitiveLabel("Send Payment")).toBe(true);
+    expect(isSensitiveLabel("Bill Pay")).toBe(false);
+    expect(siteUrl("https://parabank.parasoft.com/parabank/index.htm", "https://t.example.com")).toBe("https://parabank.parasoft.com/parabank/index.htm");
   });
 });

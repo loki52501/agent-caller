@@ -9,9 +9,11 @@ import { makeIntent } from "../../trust/intent";
 import { checkReceipt } from "../../trust/receipt";
 import type { Approval, ChoreRequest, GateDecision, PaymentIntent, Report, RuleCheck, Store } from "../../trust/contracts";
 import { checkCommit } from "./commit-gate";
-import { labelFor, readPage, refreshElements, target, type Element } from "./page";
+import { evalRaw, labelFor, parseEvaluated, readPage, refreshElements, target, type Element } from "./page";
 
-export type Vault = { sites: Record<string, { url: string; username: string; password: string }> };
+export type Vault = { sites: Record<string, { url: string; username: string; password: string; loginUrl?: string }> };
+
+const SHOWS_PASSWORD = `(() => JSON.stringify([...document.querySelectorAll('input[type=password]')].some((e) => e.getClientRects().length > 0)))()`;
 
 export type DoerCtx = {
   req: ChoreRequest;
@@ -131,14 +133,25 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         const cred = ctx.vault.sites[site.toLowerCase()];
         if (!cred) return { success: false, message: `No saved login for "${site}". Known sites: ${Object.keys(ctx.vault.sites).join(", ")}` };
         const s = ctx.sessionId;
-        await n().execute(s, { type: "goto", url: siteUrl(`${cred.url.replace(/\/$/, "")}/login`) });
+        const root = cred.url.replace(/\/$/, "");
+        const hasPassword = async () => parseEvaluated<boolean>(await evalRaw(s, SHOWS_PASSWORD)) === true;
+        // The login form is at loginUrl if given; otherwise at url itself if that page shows one; otherwise at <url>/login.
+        const candidates = cred.loginUrl ? [cred.loginUrl] : [cred.url, `${root}/login`];
+        let found = false;
+        for (const u of candidates) {
+          await n().execute(s, { type: "goto", url: siteUrl(u) });
+          if ((found = await hasPassword())) break;
+        }
+        if (!found) {
+          ctx.fresh = false;
+          return { success: false, message: "No login form found. You may already be signed in; call observe to check.", url: (await read()).url };
+        }
         await n().execute(s, { type: "fill", selector: "input[name=username]", value: cred.username });
         await n().execute(s, { type: "fill", selector: "input[type=password]", value: cred.password });
-        const r = await n().execute(s, { type: "click", selector: "button[type=submit]" });
+        const r = await n().execute(s, { type: "click", selector: "form:has(input[type=password]) [type=submit]" });
         ctx.fresh = false;
-        const after = await read();
-        const stillOnLogin = /\/login/.test(after.url);
-        return { success: r.success && !stillOnLogin, message: stillOnLogin ? "Still on the sign-in page; the login did not work." : r.message, url: after.url };
+        const stillOnLogin = await hasPassword();
+        return { success: r.success && !stillOnLogin, message: stillOnLogin ? "A password field is still showing; the login did not work." : r.message, url: (await read()).url };
       }),
     }),
 
