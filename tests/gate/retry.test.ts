@@ -28,6 +28,7 @@ const fakeBrowser = vi.hoisted(() => ({ sessionsStarted: 0, lastStart: undefined
 vi.mock("@/lib/notte", () => ({
   notte: () => ({ sessions: { start: async (o: Record<string, unknown>) => (fakeBrowser.sessionsStarted++, (fakeBrowser.lastStart = o), { session_id: "s1", viewer_url: "https://viewer.notte.test/s1" }), execute: async () => ({ success: true }) } }),
   stopSession: async () => ({}),
+  embedUrl: (u: string) => `${u}?mode=embed-minimal&interactive=1`,
 }));
 vi.mock("@/lib/llm", () => ({ model: () => ({}) }));
 // No tracing exporter: a configured traceroot key would make every run flush over the network.
