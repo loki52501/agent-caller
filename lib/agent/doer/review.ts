@@ -31,7 +31,9 @@ export async function reviewCompletion(a: ReviewInput): Promise<Review> {
   try {
     const { text } = await generateText({ model: model(), system: SYSTEM, prompt });
     const j = JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] ?? "");
-    const missing = (Array.isArray(j.missing) ? j.missing.map(String) : []).filter((m: string) => !/\b(final )?report\b.*\b(kai|user|chat)\b|\b(tell|inform|notify) (kai|the user)\b/i.test(m)).slice(0, 4);
+    const missing = (Array.isArray(j.missing) ? j.missing.map(String) : []).filter((m: string) => !/\b(final )?report\b.*\b(kai|user|chat)\b|\b(tell|inform|notify) (kai|the user)\b/i.test(m))
+      // It cannot see pages, so anything about what the agent may claim or which confirmation it read is dropped.
+      .filter((m: string) => !/\b(claim|confirmation|capture|do not (say|state|report))\b/i.test(m)).slice(0, 4);
     return { complete: j.complete !== false || missing.length === 0, missing };
   } catch {
     return { complete: true, missing: [] }; // the check is advice; without it the doer's own claim stands
