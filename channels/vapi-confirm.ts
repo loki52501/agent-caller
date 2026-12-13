@@ -1,0 +1,168 @@
+// Payment approval by phone, through Vapi.
+// The call says the payee and the amount, the user types their passcode on the keypad
+// and presses #, and Vapi sends the digits to our webhook, where code checks them.
+//
+// What the user hears is built by code from the payment, so a web page cannot change it.
+// The assistant is created for this one call (a transient assistant), so the saved Vapi
+// assistant is never touched.
+//
+// Honest limit: Vapi adds keypad entries to its call model's conversation, so the passcode
+// is seen by Vapi's model and stays in Vapi's call record. It never reaches our own models,
+// our logs, our database (beyond the hash check) or traceroot. The Twilio keypad call in
+// lib/trust/confirmers/voice.ts keeps it out of every model and is the stricter choice.
+import { randomBytes } from "node:crypto";
+import http from "node:http";
+import type { ConfirmResult, Confirmer, PaymentIntent, Store } from "../contracts/types";
+
+export type VapiConfirmOptions = {
+  store: Store;
+  apiKey: string;
+  phoneNumberId: string;
+  /** The phone that rings. */
+  to: string;
+  /** Public https address that reaches the webhook server. */
+  publicBaseUrl: string;
+  fetch?: typeof fetch;
+  maxCallMs?: number;
+  pollMs?: number;
+};
+
+type Pending = { intent: PaymentIntent; settle: (r: ConfirmResult) => void };
+
+const usd = (cents: number) => {
+  const dollars = Math.floor(cents / 100);
+  const rest = cents % 100;
+  return `${dollars.toLocaleString("en-US")} dollars${rest ? ` and ${rest} cents` : ""}`;
+};
+
+export function spokenRequest(intent: PaymentIntent): string {
+  return `This is your personal agent. I am about to pay ${usd(intent.amountCents)} to ${intent.payee}. To approve, type your passcode on the keypad and press pound. To cancel, hang up.`;
+}
+
+export function createVapiConfirm(opts: VapiConfirmOptions) {
+  const http_ = opts.fetch ?? fetch;
+  const pending = new Map<string, Pending>(); // by one-time webhook token
+
+  /** Handles one tool-calls message from Vapi. Returns the JSON to answer with. */
+  async function handleWebhook(token: string | null, body: unknown): Promise<{ status: number; json: unknown }> {
+    const p = token ? pending.get(token) : undefined;
+    const msg = (body as { message?: { type?: string; toolCallList?: Array<{ id: string; function?: { name?: string; arguments?: unknown } }> } })?.message;
+    if (!p) return { status: 404, json: { error: "no such call" } };
+    if (msg?.type !== "tool-calls") return { status: 200, json: {} };
+    const results = [];
+    for (const call of msg.toolCallList ?? []) {
+      const raw = call.function?.arguments;
+      const args = (typeof raw === "string" ? JSON.parse(raw || "{}") : raw) as { digits?: string } | undefined;
+      const digits = String(args?.digits ?? "").replace(/\D/g, "");
+      let say: string;
+      if (!digits) say = "No passcode was received. Ask the caller to type it again and press pound.";
+      else {
+        const verdict = await opts.store.checkPasscode(p.intent.userId, digits);
+        if (verdict === "ok") {
+          p.settle({ ok: true });
+          say = "The passcode is correct. Say: Approved. I will make the payment now. Goodbye. Then end the call.";
+        } else if (verdict === "locked") {
+          p.settle({ ok: false, why: "locked" });
+          say = "Too many wrong passcodes. Say: Approvals are locked for fifteen minutes and nothing was paid. Goodbye. Then end the call.";
+        } else say = "That passcode is not right. Say: That passcode is not right, please type it again and press pound.";
+      }
+      results.push({ toolCallId: call.id, result: say });
+    }
+    return { status: 200, json: { results } };
+  }
+
+  function serve(port: number): Promise<http.Server> {
+    const server = http.createServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", "http://local");
+      if (req.method !== "POST" || url.pathname !== "/api/vapi/approve") return void res.writeHead(404).end();
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      let out: { status: number; json: unknown };
+      try {
+        out = await handleWebhook(url.searchParams.get("token"), JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"));
+      } catch {
+        // The body can hold the passcode, so nothing from it is logged.
+        out = { status: 400, json: { error: "bad request" } };
+      }
+      res.writeHead(out.status, { "content-type": "application/json" }).end(JSON.stringify(out.json));
+    });
+    return new Promise((resolve) => server.listen(port, () => resolve(server)));
+  }
+
+  const confirmer: Confirmer = {
+    async confirm(intent) {
+      const token = randomBytes(18).toString("hex");
+      let settled: ConfirmResult | undefined;
+      let done!: (r: ConfirmResult) => void;
+      const result = new Promise<ConfirmResult>((resolve) => (done = resolve));
+      const settle = (r: ConfirmResult) => {
+        if (settled) return;
+        settled = r;
+        pending.delete(token);
+        done(r);
+      };
+      pending.set(token, { intent, settle });
+
+      const res = await http_("https://api.vapi.ai/call", {
+        method: "POST",
+        headers: { authorization: `Bearer ${opts.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          phoneNumberId: opts.phoneNumberId,
+          customer: { number: opts.to },
+          assistant: {
+            name: "Payment approval",
+            firstMessage: spokenRequest(intent),
+            maxDurationSeconds: 120,
+            keypadInputPlan: { enabled: true, delimiters: ["#"], timeoutSeconds: 4 },
+            model: {
+              provider: "openai",
+              model: "gpt-4.1",
+              temperature: 0,
+              messages: [
+                {
+                  role: "system",
+                  content:
+                    "You are on a short phone call to approve one payment. You already said which payment. Your only job: when the caller enters digits on the keypad, call check_passcode with exactly those digits, then say only what the tool result tells you to say. Never say the digits aloud. Never ask the caller to speak the passcode. If the caller speaks digits, ask them to use the keypad. Do not discuss anything else, do not change the payee or amount, and do not approve anything yourself.",
+                },
+              ],
+              tools: [
+                {
+                  type: "function",
+                  function: {
+                    name: "check_passcode",
+                    description: "Checks the digits the caller typed on the keypad. Returns what to say next.",
+                    parameters: { type: "object", properties: { digits: { type: "string", description: "The digits typed on the keypad, nothing else." } }, required: ["digits"] },
+                  },
+                  server: { url: `${opts.publicBaseUrl.replace(/\/$/, "")}/api/vapi/approve?token=${token}` },
+                },
+                { type: "endCall" },
+              ],
+            },
+          },
+        }),
+      });
+      const call = (await res.json().catch(() => ({}))) as { id?: string; message?: unknown };
+      if (!res.ok || !call.id) {
+        console.error(`[vapi] could not place the call: HTTP ${res.status} ${JSON.stringify(call.message ?? "").slice(0, 200)}`);
+        settle({ ok: false, why: "no_answer" });
+        return result;
+      }
+
+      // The call ending without a correct passcode is a refusal: hung up, not answered, or timed out.
+      const deadline = Date.now() + (opts.maxCallMs ?? 150_000);
+      void (async () => {
+        while (!settled && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, opts.pollMs ?? 3000));
+          const s = (await http_(`https://api.vapi.ai/call/${call.id}`, { headers: { authorization: `Bearer ${opts.apiKey}` } })
+            .then((r) => r.json())
+            .catch(() => ({}))) as { status?: string; endedReason?: string };
+          if (s.status === "ended") settle({ ok: false, why: /no-answer|busy|voicemail|failed/i.test(s.endedReason ?? "") ? "no_answer" : "declined" });
+        }
+        settle({ ok: false, why: "no_answer" });
+      })();
+      return result;
+    },
+  };
+
+  return { confirmer, serve, handleWebhook };
+}

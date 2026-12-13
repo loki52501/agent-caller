@@ -2,9 +2,11 @@
 //   Telegram -> intercepts (logins, approvals) -> the talking model with memory -> the chore runner -> a message back
 //   npx tsx --env-file=.env scripts/agent.ts
 // Needs the database tunnel (cd db && npm run tunnel).
-// CONFIRMER=voice phones the user (needs the Twilio settings and PUBLIC_BASE_URL). CONFIRMER=chat, the default, asks in the chat.
+// CONFIRMER=vapi phones the user through Vapi and takes the passcode on the keypad (needs PUBLIC_BASE_URL -> port 8791).
+// CONFIRMER=voice does the same through Twilio (PUBLIC_BASE_URL -> port 8790). CONFIRMER=chat, the default, asks in the chat.
 import { converse } from "../agent/converse";
 import { createChatConfirm } from "../channels/chat-confirm";
+import { createVapiConfirm } from "../channels/vapi-confirm";
 import { createTelegram, type Intercept } from "../channels/telegram";
 import type { Confirmer } from "../contracts/types";
 import { runChore } from "../lib/agent/doer/run";
@@ -13,7 +15,7 @@ import { VoiceConfirmer } from "../lib/trust/confirmers/voice";
 import { openStore } from "../store/http";
 
 const env = (k: string) => {
-  const v = process.env[k];
+  const v = process.env[k]?.trim();
   if (!v) throw new Error(`${k} is missing from .env`);
   return v;
 };
@@ -39,7 +41,11 @@ const telegram = createTelegram({
 const say = (text: string) => telegram.sendToUser(userId, text).catch((e) => console.error(`[agent] could not message the user: ${e.message}`));
 
 let confirmer: Confirmer;
-if (process.env.CONFIRMER === "voice") {
+if (process.env.CONFIRMER === "vapi") {
+  const vapi = createVapiConfirm({ store, apiKey: env("VAPI_API_KEY"), phoneNumberId: env("VAPI_PHONE_NUMBER_ID"), to: env("DEMO_USER_PHONE"), publicBaseUrl: env("PUBLIC_BASE_URL") });
+  await vapi.serve(8791);
+  confirmer = vapi.confirmer;
+} else if (process.env.CONFIRMER === "voice") {
   serveVoiceWebhooks(8790);
   confirmer = new VoiceConfirmer({
     store,
