@@ -6,7 +6,7 @@ import type { ChatTurn, Memory, MemoryItem } from "../contracts/types";
 
 const SECRET_KEY = /pass(word|code)?|pin\b|cvv|cvc|card.?number|ssn|social.?security|secret|token/i;
 const CARD_NUMBER = /\b(?:\d[ -]?){13,19}\b/;
-const LOGIN_REPLY = /^\s*LOGIN\b/i;
+const LOGIN_REPLY = /^\s*LOGIN\b|(^|\n)\s*pass(word)?\s*[:=]/i;
 
 /** True when a memory item must not be stored. */
 export function looksSecret(key: string, value: string): boolean {

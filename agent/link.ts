@@ -45,6 +45,8 @@ export function loginForm(host: string, code: string): string {
 
 function parseReply(text: string): { code: string; username: string; password: string } | undefined {
   const lines = text.trim().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  // The LOGIN line may be left out: a reply with just the two lines answers the form that is open.
+  if (lines.length === 2) lines.unshift("LOGIN -");
   if (lines.length !== 3) return undefined;
   const code = /^LOGIN\s+(\S+)$/i.exec(lines[0])?.[1];
   const username = /^user(?:name)?\s*:\s*(.+)$/i.exec(lines[1])?.[1];
@@ -86,20 +88,26 @@ export function createLinks(deps: LinkDeps) {
 
   /** Runs before any model and before the chore login handler: takes the LOGIN reply to an open form. */
   async function intercept(m: { userId: string; text: string; ref?: unknown }): Promise<{ consumed: boolean; reply?: string }> {
-    const p = open.get(m.userId);
-    if (!p) return { consumed: false };
-    if (now() - p.at > TTL_MS) {
+    let p = open.get(m.userId);
+    if (p && now() - p.at > TTL_MS) {
       open.delete(m.userId);
-      return { consumed: false };
+      p = undefined;
+    }
+    const bare = /(^|\n)\s*pass(word)?\s*[:=]/i.test(m.text) && !/^\s*LOGIN(\s|$)/i.test(m.text);
+    if (!p) {
+      // A username and password sent with no form open: never let it reach a model or the conversation log.
+      if (!bare) return { consumed: false };
+      if (m.ref) await deps.deleteMessage?.(m.ref).catch(() => {});
+      return { consumed: true, reply: "I deleted that message: no login form is open, so I did not keep it. Tell me the site first, for example: link linkedin.com. Then reply to the form I send." };
     }
     if (/^\s*cancel\s*[.!]?\s*$/i.test(m.text)) {
       open.delete(m.userId);
       return { consumed: true, reply: `Cancelled. Nothing was saved for ${p.host}.` };
     }
-    if (!/^\s*LOGIN(\s|$)/i.test(m.text)) return { consumed: false };
+    if (!bare && !/^\s*LOGIN(\s|$)/i.test(m.text)) return { consumed: false };
     const got = parseReply(m.text);
     // A LOGIN reply for another code belongs to a running chore: let its handler take it.
-    if (got && got.code !== p.code) return { consumed: false };
+    if (got && got.code !== "-" && got.code !== p.code) return { consumed: false };
     if (m.ref) await deps.deleteMessage?.(m.ref).catch(() => {});
     if (!got) {
       p.tries += 1;

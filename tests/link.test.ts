@@ -76,3 +76,22 @@ describe("link a card", () => {
     expect(s.sent).toEqual([]);
   });
 });
+
+describe("a login typed without the LOGIN line", () => {
+  it("answers the open form", async () => {
+    const s = setup();
+    await s.links.linkSite("u1", "linkedin.com");
+    const r = await s.links.intercept({ userId: "u1", text: "user: kai@example.org\npass: hunter2", ref: 7 });
+    expect(r.reply).toContain("Saved");
+    expect(s.saved[0][2]).toEqual({ username: "kai@example.org", password: "hunter2" });
+    expect(s.deleted).toEqual([7]);
+  });
+  it("is deleted and kept from the model when no form is open", async () => {
+    const s = setup();
+    const r = await s.links.intercept({ userId: "u1", text: "user: kai@example.org\npass: hunter2", ref: 9 });
+    expect(r.consumed).toBe(true);
+    expect(r.reply).not.toContain("hunter2");
+    expect(s.saved).toEqual([]);
+    expect(s.deleted).toEqual([9]);
+  });
+});

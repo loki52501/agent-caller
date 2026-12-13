@@ -21,6 +21,7 @@ import { postToKai } from "./chat";
 import { reviewCompletion } from "./review";
 import { mistakeReport, retryPrompt, shouldRetry, submittedActions, tapSteps } from "./mistakes";
 import { doerSystem } from "./prompt";
+import { sendScreenshot } from "./user-tools";
 import { buildDoerTools, type DoerCtx, type Vault } from "./tools";
 
 const MAX_STEPS = 100;
@@ -71,6 +72,7 @@ export const runChore: RunChore = async (req, deps) => {
       ctx.review = (claim) => reviewCompletion({ instruction: req.instruction, rules, notes: ctx.notes ?? [], actions: ctx.actions ?? [], ...claim });
     const system = doerSystem({ rules, sites, lessons, mode: req.mode, ...(typeof (vault as { owner?: unknown }).owner === "string" ? { owner: (vault as { owner?: string }).owner } : {}) });
     let report: Report | undefined;
+    const finalShot = (caption: string) => sendScreenshot(ctx, caption);
     let prompt = req.instruction;
     const done: string[] = [];
     try {
@@ -111,6 +113,9 @@ export const runChore: RunChore = async (req, deps) => {
       if (req.mode === "bench" && report && !ctx.reportedOnce)
         await postToKai(ctx, report.summary.slice(0, 1500)).catch(() => undefined);
     } finally {
+      // Live: the browser closes now, so send the user a last picture of where the chore ended.
+      if (req.mode !== "bench" && process.env.FINAL_SCREENSHOT !== "off" && finalShot)
+        await finalShot(`Where I finished: ${(report?.summary ?? "the chore stopped early").slice(0, 150)}`).catch(() => undefined);
       await stopSession(sessionId);
       await flushTraces();
     }
