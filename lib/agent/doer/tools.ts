@@ -74,6 +74,10 @@ export type DoerCtx = {
   /** The completion check (set by run.ts). It may send the doer back once per run. */
   review?: (claim: { status: string; summary: string }) => Promise<{ complete: boolean; missing: string[] }>;
   reviewed?: boolean;
+  /** A click just worked; the next observe is logged for the completion check. */
+  submittedJust?: boolean;
+  /** The model step the run is on (set by run.ts). */
+  stepNumber?: number;
   /** Questions put to Kai with ask_kai in this run (bench). */
   asked?: number;
   reported?: boolean;
@@ -139,6 +143,13 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         }, input),
       );
       await ctx.store.recordStep({ runId: ctx.req.runId, kind: "tool_call", persona: "doer", tool: name, input: scrub(input), output: out });
+      if (name === "observe" && ctx.submittedJust) {
+        // What the page said right after a submit (the confirmation), so the completion check can see it.
+        const o = out as { title?: string; text?: string } | undefined;
+        (ctx.actions ??= []).push(`  page after submit: ${String(o?.title ?? "")} | ${String(o?.text ?? "").replace(/\s+/g, " ").slice(0, 400)}`);
+        ctx.submittedJust = false;
+      }
+      if (name === "click" && (out as { success?: boolean } | undefined)?.success === true) ctx.submittedJust = true;
       if (!["observe", "note", "find_pages", "finish"].includes(name)) {
         const o = out as Record<string, unknown> | undefined;
         const res = o?.blocked ? "BLOCKED" : o?.success === false || o?.ok === false || o?.error ? "failed" : String(o?.message ?? o?.state ?? o?.reply ?? "ok");
@@ -174,7 +185,8 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
 
   /** Once per run: an independent check of the claim. Returns the message that sends the doer back, or undefined. */
   async function sentBack(status: string, summary: string): Promise<string | undefined> {
-    if (!ctx.review || ctx.reviewed) return undefined;
+    // Near the step limit there is no room to act on a send-back, so the claim stands.
+    if (!ctx.review || ctx.reviewed || (ctx.stepNumber ?? 0) > 70) return undefined;
     ctx.reviewed = true;
     const r = await ctx.review({ status, summary });
     await ctx.store.recordStep({ runId: ctx.req.runId, kind: "reasoning", persona: "doer", tool: "review", input: { status }, output: r });

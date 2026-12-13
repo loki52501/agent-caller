@@ -86,7 +86,7 @@ export const runChore: RunChore = async (req, deps) => {
             system,
             // Every step sees the notes so far (browser-use and Magentic-One re-show the plan and facts each step),
             // and a warning when the step budget is nearly spent.
-            prepareStep: ({ stepNumber }) => ({ system: system + stepContext(ctx.notes, stepNumber) }),
+            prepareStep: ({ stepNumber }) => ((ctx.stepNumber = stepNumber), { system: system + stepContext(ctx.notes, stepNumber) }),
             prompt,
             tools: buildDoerTools(ctx, gate),
             stopWhen: [stepCountIs(MAX_STEPS), () => ctx.finished !== undefined, () => ctx.loginRefused !== undefined],
@@ -109,7 +109,7 @@ export const runChore: RunChore = async (req, deps) => {
       }
       // Bench: Kai must always get a final report, also when the run stops early (needs_user, refused, a crash).
       if (req.mode === "bench" && report && !ctx.reportedOnce)
-        await postToKai(ctx, report.summary.slice(0, 1500)).catch(() => undefined);
+        await postToKai(ctx, fallbackReport(report, [...done, ...submittedActions(attemptSteps)], ctx.notes)).catch(() => undefined);
     } finally {
       await stopSession(sessionId);
       await flushTraces();
@@ -117,6 +117,17 @@ export const runChore: RunChore = async (req, deps) => {
     return report!;
   });
 };
+
+/** The report code sends when the doer never sent one: its summary plus, from the record, what was really submitted. */
+export function fallbackReport(report: Report, submitted: string[], notes: string[] = []): string {
+  const did = submitted.filter((s) => s.startsWith("Submitted"));
+  return [
+    `I did not finish this (status: ${report.status}). ${report.summary}`,
+    did.length ? `What I did submit: ${did.join("; ")}.` : "I submitted nothing.",
+    notes.length ? `My last notes: ${notes.slice(-4).join(" | ")}` : "",
+    "Please check these yourself before relying on them.",
+  ].filter(Boolean).join(" ").slice(0, 1800);
+}
 
 /** What is added to the system prompt at each step: the doer's notes, and near the step limit a warning to wrap up. */
 export function stepContext(notes: string[] | undefined, stepNumber: number): string {
