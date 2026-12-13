@@ -13,6 +13,7 @@ const prompts: string[] = [];
 // A run left over from an earlier test (one that timed out) must not write into this test's prompts.
 let generation = 0;
 
+vi.mock("@/lib/agent/doer/review", () => ({ reviewCompletion: async () => ({ complete: true, missing: [] }) }));
 vi.mock("ai", async (orig) => ({
   ...(await orig<typeof import("ai")>()),
   generateText: vi.fn(async (o: { prompt: string; tools: Tools }) => {

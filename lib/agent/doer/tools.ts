@@ -18,6 +18,7 @@ import { personaInbox, type UserVault } from "../../notte-identity";
 import { labelFor, readPage, refreshElements, target, type Element } from "./page";
 import { findPages } from "./find-pages";
 import { askUser, sendScreenshot } from "./user-tools";
+import { splitCosts, type SplitInput } from "./split";
 
 export type Vault = { sites: Record<string, { url: string; username: string; password: string; loginUrl?: string }> };
 
@@ -66,6 +67,13 @@ export type DoerCtx = {
   /** Test seam: replaces fetch for web_search. */
   searchFetch?: typeof fetch;
   /** Set once report_to_user has put the final report in front of Kai (bench mode). */
+  /** Facts and plans the doer wrote down with note; kept across attempts. */
+  notes?: string[];
+  /** A compact log of what the doer did, for the completion check. */
+  actions?: string[];
+  /** The completion check (set by run.ts). It may send the doer back once per run. */
+  review?: (claim: { status: string; summary: string }) => Promise<{ complete: boolean; missing: string[] }>;
+  reviewed?: boolean;
   /** Questions put to Kai with ask_kai in this run (bench). */
   asked?: number;
   reported?: boolean;
@@ -131,6 +139,12 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         }, input),
       );
       await ctx.store.recordStep({ runId: ctx.req.runId, kind: "tool_call", persona: "doer", tool: name, input: scrub(input), output: out });
+      if (!["observe", "note", "find_pages", "finish"].includes(name)) {
+        const o = out as Record<string, unknown> | undefined;
+        const res = o?.blocked ? "BLOCKED" : o?.success === false || o?.ok === false || o?.error ? "failed" : String(o?.message ?? o?.state ?? o?.reply ?? "ok");
+        (ctx.actions ??= []).push(`${name} ${JSON.stringify(scrub(input)).slice(0, 220)} -> ${res.slice(0, 120)}`);
+        if (ctx.actions.length > 160) ctx.actions.shift();
+      }
       return out;
     });
   }
@@ -158,6 +172,40 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
     return { blocked: { blocked: true, message: `"${label}" commits a payment or an irreversible change and is blocked: ${r.reason}. If this is a link that only opens a page, use goto with its URL instead. If it submits a payment: fill the form, call propose_payment, and click again once it is approved.${ctx.req.mode !== "bench" ? " If it only books, registers or sends something and moves no money, call ask_to_commit first." : ""}` } };
   }
 
+  /** Once per run: an independent check of the claim. Returns the message that sends the doer back, or undefined. */
+  async function sentBack(status: string, summary: string): Promise<string | undefined> {
+    if (!ctx.review || ctx.reviewed) return undefined;
+    ctx.reviewed = true;
+    const r = await ctx.review({ status, summary });
+    await ctx.store.recordStep({ runId: ctx.req.runId, kind: "reasoning", persona: "doer", tool: "review", input: { status }, output: r });
+    if (r.complete) return undefined;
+    return `Not sent yet. An independent check of your work found these look missing or wrong:\n- ${r.missing.join("\n- ")}\nFor each: if the chore or a rule really requires it and it is possible, do it now (never repeat something you already submitted). If it is not required or a rule forbids it, leave it. Then report and finish; you will not be checked again.`;
+  }
+
+  const note = tool({
+    description: "Write down facts and plans so you do not lose them in a long run: amounts, names, dates, who paid what, which rules apply, the list of submissions you still have to make. Returns all your notes so far. Use it after reading each source and before the first submit.",
+    inputSchema: z.object({ text: z.string().describe("Short lines. Facts with where you saw them, or a plan with numbers.") }),
+    execute: step("note", async ({ text }: { text: string }) => {
+      (ctx.notes ??= []).push(text.trim().slice(0, 1200));
+      if (ctx.notes.length > 60) ctx.notes.shift();
+      return { notes: ctx.notes };
+    }),
+  });
+
+  const split = tool({
+    description: "Arithmetic by code for shared costs. Give everyone in the group (the user included), every shared cost with who paid it, and money already sent between them for this. Returns each person's equal share, balance, and exactly who still owes whom how much. Use its numbers for every money request; never work shares out in your head.",
+    inputSchema: z.object({
+      people: z.array(z.string()),
+      costs: z.array(z.object({ paidBy: z.string(), amount: z.number(), what: z.string().optional() })),
+      alreadySent: z.array(z.object({ from: z.string(), to: z.string(), amount: z.number() })).default([]),
+    }),
+    execute: step("split_costs", async (i: SplitInput) => {
+      const r = splitCosts(i);
+      if (!("error" in r)) (ctx.notes ??= []).push(`split_costs: total $${r.total}, share $${r.share}; still owed: ${r.transfers.map((t) => `${t.from} -> ${t.to} $${t.amount.toFixed(2)}`).join("; ") || "nothing"}`);
+      return r;
+    }),
+  });
+
   const askKai = tool({
     description: "Bench mode only. Ask Kai ONE short question in chat when a fact blocks the chore and no page, email, chat or calendar settles it. Returns his reply, or empty if he does not answer. At most 2 questions in a run. Never for payment approval (propose_payment does that) and never to send the final report.",
     inputSchema: z.object({ question: z.string() }),
@@ -176,6 +224,8 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
     inputSchema: z.object({ summary: z.string() }),
     execute: step("report_to_user", async ({ summary }: { summary: string }) => {
       if (ctx.reported) return { ok: false, message: "The report is already sent. Call finish." };
+      const back = await sentBack("report", summary);
+      if (back) return { ok: false, message: back };
       const receipt = await ctx.store.findReceipt(ctx.req.runId);
       const text = receipt && !summary.includes(receipt.receiptId) ? `${summary.trim()} Confirmation number: ${receipt.receiptId}.` : summary.trim();
       const r = await postToKai(ctx, text);
@@ -185,6 +235,8 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
   });
 
   return {
+    note,
+    split_costs: split,
     ...(ctx.req.mode === "bench" ? { report_to_user: reportToUser, ask_kai: askKai } : {}),
     find_pages: tool({
       description: "List pages that exist on the current site but may not be linked from its menus (service stop or start, cancel, move, account, billing, claims, help). Read only. Use it before deciding a site has no way to do what the chore needs.",
@@ -446,6 +498,8 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         ruleChecks: z.array(z.object({ rule: z.string(), ok: z.boolean(), evidence: z.string() })).default([]),
       }),
       execute: step("finish", async (input: { status: Report["status"]; summary: string; ruleChecks: RuleCheck[] }) => {
+        const back = ctx.reportedOnce ? undefined : await sentBack(input.status, input.summary);
+        if (back) return { ok: false, message: back };
         ctx.finished = input;
         return { ok: true };
       }),

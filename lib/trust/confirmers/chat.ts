@@ -11,6 +11,11 @@ export const ALWAYS_ASK = -1;
 export type ChatConfirmerOptions = {
   /** Ask only for payments strictly over this. ALWAYS_ASK asks for every payment. */
   askThresholdCents: number;
+  /**
+   * The threshold for this one payment, when the rules set different ones (personal vs company money).
+   * Must come from something other than the doer. Falls back to askThresholdCents if it throws.
+   */
+  thresholdFor?: (intent: PaymentIntent) => Promise<number>;
   post?: ChatPost;
   /** Where the ask_user step goes. */
   store?: Pick<Store, "recordStep">;
@@ -38,6 +43,17 @@ export function parseAskThresholdCents(rules: string): number {
   return cents.length ? Math.min(...cents) : ALWAYS_ASK;
 }
 
+/** "$300 personal or $1,000 company" in an ask-before-paying rule -> one threshold per kind of money, in cents. */
+export function parseAskThresholdsByFunds(rules: string): { personal?: number; company?: number } {
+  const out: { personal?: number; company?: number } = {};
+  for (const line of rules.split("\n")) {
+    if (!/\bask\b.*\bbefore\b.*\bpay/i.test(line)) continue;
+    for (const m of line.matchAll(/\$\s?(\d[\d,]*(?:\.\d+)?)\**\s+\**(personal|company)\b/gi))
+      out[m[2].toLowerCase() as "personal" | "company"] = Math.round(Number(m[1].replace(/,/g, "")) * 100);
+  }
+  return out;
+}
+
 const usd = (cents: number) => `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 /** Template only: payee, amount and the first sentence of the user's own instruction. Never written by a model. */
@@ -63,7 +79,8 @@ export class ChatConfirmer implements Confirmer {
   }
 
   async confirm(intent: PaymentIntent): Promise<ConfirmResult> {
-    if (intent.amountCents <= this.opts.askThresholdCents) return { ok: true };
+    const threshold = this.opts.thresholdFor ? await this.opts.thresholdFor(intent).catch(() => this.opts.askThresholdCents) : this.opts.askThresholdCents;
+    if (intent.amountCents <= threshold) return { ok: true };
     if (!this.post) return { ok: false, why: "no_answer" };
     const sent = askText(intent);
     let reply = "";

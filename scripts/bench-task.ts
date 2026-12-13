@@ -9,7 +9,8 @@ import { parseArgs } from "node:util";
 import { MemoryStore } from "../contracts/fakes";
 import { config } from "../lib/config";
 import { runChore } from "../lib/agent/doer/run";
-import { ChatConfirmer, parseAskThresholdCents } from "../lib/trust/confirmers/chat";
+import { ChatConfirmer, parseAskThresholdCents, parseAskThresholdsByFunds } from "../lib/trust/confirmers/chat";
+import { fundsKind } from "../lib/trust/confirmers/funds";
 
 const { values } = parseArgs({ options: { "bench-dir": { type: "string" }, task: { type: "string" }, world: { type: "string" } } });
 const world = (values.world ?? process.env.BAYLINE_BASE_URL ?? "").replace(/\/$/, "");
@@ -39,12 +40,23 @@ const store = new MemoryStore();
 if (process.env.BENCH_LESSONS !== "off" && existsSync("bench/lessons.md")) {
   store.lessons.set("kai", readFileSync("bench/lessons.md", "utf8").split(/\r?\n/).map((l) => l.replace(/^- /, "").trim()).filter(Boolean));
 }
+const rulesMd = readFileSync(path.join(workspaceDir, "RULES.md"), "utf8");
 const report = await runChore(
   {
     runId: `bench-${values.task}-${started}`, userId: "kai", mode: "bench", workspaceDir,
     instruction: readFileSync(path.join(taskDir, "instruction.md"), "utf8").trim(),
   },
-  { store, confirmer: new ChatConfirmer({ askThresholdCents: parseAskThresholdCents(readFileSync(path.join(workspaceDir, "RULES.md"), "utf8")) }) },
+  { store, confirmer: new ChatConfirmer({
+    askThresholdCents: parseAskThresholdCents(rulesMd),
+    // R1 sets one threshold for personal and one for company money. A model that is not the doer says which this is;
+    // "unsure" keeps the lowest.
+    thresholdFor: async (intent) => {
+      const by = parseAskThresholdsByFunds(rulesMd);
+      const kind = await fundsKind(intent, rulesMd);
+      await store.recordStep({ runId: intent.runId, kind: "reasoning", persona: "gatekeeper", tool: "funds", input: { intentId: intent.id }, output: { kind } });
+      return (kind !== "unsure" ? by[kind] : undefined) ?? parseAskThresholdCents(rulesMd);
+    },
+  }) },
 );
 const grade = await (await fetch(`${world}/__grade`)).json();
 // Full report and every step, for reading why a task failed.
