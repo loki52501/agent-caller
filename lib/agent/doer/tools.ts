@@ -35,6 +35,8 @@ export type DoerCtx = {
   siteUrls?: Record<string, string>;
   /** Sign-ins that were filled but left the form up (wrong password). needs_credentials stops at MAX_LOGIN_TRIES. */
   loginTries?: number;
+  /** Set when an approval was re-checked because the form changed before the click; allowed once per run. */
+  rechecked?: boolean;
   /** Test seam: how long to wait after submitting a login before checking it worked. */
   loginSettleMs?: number;
   /** What readers hide after a login typed in by code. */
@@ -314,9 +316,13 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
       inputSchema: z.object({ payee: z.string(), amountUsd: z.number(), evidence: z.string().describe("The text on the page that shows payee and amount.") }),
       execute: step("propose_payment", async ({ payee, amountUsd, evidence }: { payee: string; amountUsd: number; evidence: string }) => {
         const prior = ctx.decision;
-        if (prior && prior.state !== "refused_page")
-          return { state: prior.state, reasons: [...prior.reasons, "This decision is final. Do not propose again; stop and report."] };
         const page = await read();
+        // An approval whose form was changed before any click (e.g. the pay-from account picked afterwards) may be
+        // re-checked once: the whole gate runs again, confirmation included. Any other prior decision is final.
+        const recheck = prior?.state === "approved" && !ctx.committed && !ctx.rechecked && page.form !== ctx.formAtProposal;
+        if (prior && prior.state !== "refused_page" && !recheck)
+          return { state: prior.state, reasons: [...prior.reasons, "This decision is final. Do not propose again; stop and report."] };
+        if (recheck) ctx.rechecked = true;
         const extras = unaskedExtras(page.paidExtras, ctx.req.instruction);
         if (extras.length)
           return { state: "not_proposed", reasons: [`A paid add-on is ticked and the user did not ask for it: ${extras.join("; ")}. Untick it (rules: no add-ons or upsells unless asked), observe, and propose again.`] };

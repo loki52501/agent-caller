@@ -137,3 +137,18 @@ describe("card inputs read as dots", () => {
     expect(out).not.toContain(CVC);
   });
 });
+
+describe("a form changed after approval, before any click", () => {
+  it("may be re-checked by the whole gate once; after that every decision is final", async () => {
+    const s = await readyToPay();
+    expect(await propose(s)).toMatchObject({ reasons: expect.arrayContaining([expect.stringMatching(/final/)]) }); // unchanged form: final
+    page.state.els.find((e) => e.id === "note")!.value = "pay from operating";
+    const again = await propose(s);
+    expect(again).toMatchObject({ state: "approved" });
+    expect(again.reasons).not.toContainEqual(expect.stringMatching(/final/));
+    expect(s.store.decisions.length).toBe(2);
+    page.state.els.find((e) => e.id === "note")!.value = "changed twice";
+    expect(await propose(s)).toMatchObject({ reasons: expect.arrayContaining([expect.stringMatching(/final/)]) });
+    expect(s.store.decisions.length).toBe(2);
+  });
+});
