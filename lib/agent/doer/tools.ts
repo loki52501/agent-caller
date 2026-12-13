@@ -33,6 +33,10 @@ export type DoerCtx = {
   personaId?: string;
   /** SITES.md name (lowercase) -> url, to find a site in the user's vault. */
   siteUrls?: Record<string, string>;
+  /** Sign-ins that were filled but left the form up (wrong password). needs_credentials stops at MAX_LOGIN_TRIES. */
+  loginTries?: number;
+  /** Test seam: how long to wait after submitting a login before checking it worked. */
+  loginSettleMs?: number;
   /** What readers hide after a login typed in by code. */
   mask: PageMask;
   /** Set when a login request did not end in a fill. The run then ends with status needs_user. */

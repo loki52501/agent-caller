@@ -7,6 +7,7 @@ import { isSensitiveLabel } from "../../trust/policy";
 import type { DoerCtx } from "./tools";
 import { evalRaw, parseEvaluated, readPage } from "./page";
 
+export const MAX_LOGIN_TRIES = 3;
 export type CredentialsResult = { credentials_filled: boolean; reason: string };
 export type CredentialsInput = { userField: string; passField: string; submit?: string };
 
@@ -165,7 +166,13 @@ export async function needsCredentials(ctx: DoerCtx, input: CredentialsInput): P
   try {
     const r = await credentialBroker().requestLogin({ runId: ctx.req.runId, userId: ctx.req.userId, host, fields });
     ctx.fresh = false;
-    return r.filled ? { credentials_filled: true, reason: r.reason } : fail(r.reason);
+    if (!r.filled) return fail(r.reason);
+    // Filled is not signed in: a wrong password leaves the sign-in form up. Ask again, up to MAX_LOGIN_TRIES in a run.
+    await new Promise((res) => setTimeout(res, ctx.loginSettleMs ?? 2000));
+    if (!(await showsPassword(sid))) return { credentials_filled: true, reason: r.reason };
+    ctx.loginTries = (ctx.loginTries ?? 0) + 1;
+    if (ctx.loginTries >= MAX_LOGIN_TRIES) return fail(`${MAX_LOGIN_TRIES} sign-in tries did not work`);
+    return { credentials_filled: false, reason: "The sign-in did not work: the page still asks for a password (wrong username or password?). Call needs_credentials again with the same fields to ask the user once more." };
   } finally {
     unbind();
   }
