@@ -15,7 +15,7 @@ const ready = Boolean(process.env.SMOL_DATABASE_URL && process.env.SMOL_DATABASE
 const USER = "t_store";
 const RUN_A = "t_store_run_a";
 const RUN_B = "t_store_run_b";
-process.env.PASSCODE_PEPPER ??= "test-pepper";
+process.env.PASSCODE_PEPPER ||= "test-pepper";
 
 const cleanup = `
   delete from payments where user_id = '${USER}';
