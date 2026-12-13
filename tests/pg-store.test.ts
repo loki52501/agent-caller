@@ -12,17 +12,19 @@ try {
   // No .env here. The suite below skips itself.
 }
 const ready = Boolean(process.env.SMOL_DATABASE_URL && process.env.SMOL_DATABASE_URL_AGENT);
-const USER = "t_store";
-const RUN_A = "t_store_run_a";
-const RUN_B = "t_store_run_b";
+// Both laptops run this against one database, so each run gets its own user and runs.
+const TAG = Math.random().toString(36).slice(2, 8);
+const USER = `t_store_${TAG}`;
+const RUN_A = `t_store_${TAG}_run_a`;
+const RUN_B = `t_store_${TAG}_run_b`;
 process.env.PASSCODE_PEPPER ||= "test-pepper";
 
 const cleanup = `
   delete from payments where user_id = '${USER}';
-  delete from approvals where intent_id like 't_store%';
+  delete from approvals where intent_id like '${USER}%';
   delete from payment_intents where user_id = '${USER}';
   delete from suggestions where user_id = '${USER}';
-  delete from steps where run_id like 't_store%';
+  delete from steps where run_id like '${USER}%';
   delete from runs where user_id = '${USER}';
   delete from auth_tries where user_id = '${USER}';
   delete from users where id = '${USER}';`;
@@ -75,7 +77,7 @@ describe.skipIf(!ready)("PgStore on the live database", () => {
   });
 
   it("does not throw when a step cannot be recorded", async () => {
-    await expect(store.recordStep({ runId: "t_store_no_such_run", kind: "reasoning", persona: "doer" })).resolves.toBeUndefined();
+    await expect(store.recordStep({ runId: `${USER}_no_such_run`, kind: "reasoning", persona: "doer" })).resolves.toBeUndefined();
   });
 
   it("spends an approval once, and only for the intent it was issued for", async () => {
@@ -86,7 +88,7 @@ describe.skipIf(!ready)("PgStore on the live database", () => {
       state: "approved",
       reasons: [],
       approval: {
-        id: "t_store_ap",
+        id: `${USER}_ap`,
         intentId: i.id,
         intentHash: i.hash,
         method: "fake",
@@ -94,9 +96,9 @@ describe.skipIf(!ready)("PgStore on the live database", () => {
         expiresAt: new Date(Date.now() + 300_000).toISOString(),
       },
     });
-    expect(await store.consumeApproval("t_store_ap", intentHash("Bayline Property", 285000, "USD", RUN_A))).toBe(false);
-    expect(await store.consumeApproval("t_store_ap", i.hash)).toBe(true);
-    expect(await store.consumeApproval("t_store_ap", i.hash)).toBe(false);
+    expect(await store.consumeApproval(`${USER}_ap`, intentHash("Bayline Property", 285000, "USD", RUN_A))).toBe(false);
+    expect(await store.consumeApproval(`${USER}_ap`, i.hash)).toBe(true);
+    expect(await store.consumeApproval(`${USER}_ap`, i.hash)).toBe(false);
   });
 
   it("records a receipt once and counts it toward today's spend", async () => {
