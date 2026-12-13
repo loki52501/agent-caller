@@ -69,6 +69,7 @@ export const runChore: RunChore = async (req, deps) => {
     // Bench (or DOER_REVIEW=1): an independent completion check may send the doer back once before it reports.
     if (req.mode === "bench" || process.env.DOER_REVIEW === "1")
       ctx.review = (claim) => reviewCompletion({ instruction: req.instruction, rules, notes: ctx.notes ?? [], actions: ctx.actions ?? [], ...claim });
+    const system = doerSystem({ rules, sites, lessons, mode: req.mode, ...(typeof (vault as { owner?: unknown }).owner === "string" ? { owner: (vault as { owner?: string }).owner } : {}) });
     let report: Report | undefined;
     let prompt = req.instruction;
     const done: string[] = [];
@@ -82,7 +83,10 @@ export const runChore: RunChore = async (req, deps) => {
         try {
           await generateText({
             model: model(),
-            system: doerSystem({ rules, sites, lessons, mode: req.mode, ...(typeof (vault as { owner?: unknown }).owner === "string" ? { owner: (vault as { owner?: string }).owner } : {}) }),
+            system,
+            // Every step sees the notes so far (browser-use and Magentic-One re-show the plan and facts each step),
+            // and a warning when the step budget is nearly spent.
+            prepareStep: ({ stepNumber }) => ({ system: system + stepContext(ctx.notes, stepNumber) }),
             prompt,
             tools: buildDoerTools(ctx, gate),
             stopWhen: [stepCountIs(MAX_STEPS), () => ctx.finished !== undefined, () => ctx.loginRefused !== undefined],
@@ -113,6 +117,14 @@ export const runChore: RunChore = async (req, deps) => {
     return report!;
   });
 };
+
+/** What is added to the system prompt at each step: the doer's notes, and near the step limit a warning to wrap up. */
+export function stepContext(notes: string[] | undefined, stepNumber: number): string {
+  const n = notes?.length ? `\n\nYour notes so far (written with note):\n${notes.join("\n")}` : "";
+  const left = MAX_STEPS - stepNumber;
+  const budget = stepNumber >= MAX_STEPS * 0.75 ? `\n\nYou have about ${left} steps left. Stop exploring: do the remaining required submissions now, then report and finish.` : "";
+  return n + budget;
+}
 
 /** "Assumed:" lines the talking model put in the instruction, repeated in the report so the user can correct them. */
 function withAssumptions(instruction: string, report: Report): Report {

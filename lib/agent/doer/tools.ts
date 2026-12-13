@@ -18,6 +18,7 @@ import { personaInbox, type UserVault } from "../../notte-identity";
 import { labelFor, readPage, refreshElements, target, type Element } from "./page";
 import { findPages } from "./find-pages";
 import { askUser, sendScreenshot } from "./user-tools";
+import { splitCosts, type SplitInput } from "./split";
 
 export type Vault = { sites: Record<string, { url: string; username: string; password: string; loginUrl?: string }> };
 
@@ -186,8 +187,22 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
     inputSchema: z.object({ text: z.string().describe("Short lines. Facts with where you saw them, or a plan with numbers.") }),
     execute: step("note", async ({ text }: { text: string }) => {
       (ctx.notes ??= []).push(text.trim().slice(0, 1200));
-      if (ctx.notes.length > 30) ctx.notes.shift();
+      if (ctx.notes.length > 60) ctx.notes.shift();
       return { notes: ctx.notes };
+    }),
+  });
+
+  const split = tool({
+    description: "Arithmetic by code for shared costs. Give everyone in the group (the user included), every shared cost with who paid it, and money already sent between them for this. Returns each person's equal share, balance, and exactly who still owes whom how much. Use its numbers for every money request; never work shares out in your head.",
+    inputSchema: z.object({
+      people: z.array(z.string()),
+      costs: z.array(z.object({ paidBy: z.string(), amount: z.number(), what: z.string().optional() })),
+      alreadySent: z.array(z.object({ from: z.string(), to: z.string(), amount: z.number() })).default([]),
+    }),
+    execute: step("split_costs", async (i: SplitInput) => {
+      const r = splitCosts(i);
+      if (!("error" in r)) (ctx.notes ??= []).push(`split_costs: total $${r.total}, share $${r.share}; still owed: ${r.transfers.map((t) => `${t.from} -> ${t.to} $${t.amount.toFixed(2)}`).join("; ") || "nothing"}`);
+      return r;
     }),
   });
 
@@ -221,6 +236,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
 
   return {
     note,
+    split_costs: split,
     ...(ctx.req.mode === "bench" ? { report_to_user: reportToUser, ask_kai: askKai } : {}),
     find_pages: tool({
       description: "List pages that exist on the current site but may not be linked from its menus (service stop or start, cancel, move, account, billing, claims, help). Read only. Use it before deciding a site has no way to do what the chore needs.",
