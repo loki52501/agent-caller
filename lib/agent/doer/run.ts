@@ -41,10 +41,13 @@ export const runChore: RunChore = async (req, deps) => {
     // persist: true so cookies from this run's logins are saved for the next one (docs: persist refreshes the saved login).
     const s = await notte().sessions.start({
       viewport_width: 1280, viewport_height: 800, idle_timeout_minutes: 5, max_duration_minutes: 20, tags: { purpose: "doer" },
+      // A live run may hand the user the page to type their own card; a saved replay would keep it. Live View still works.
+      record_session: req.mode === "bench",
       ...(identity.profileId && process.env.DOER_NO_PROFILE !== "1" ? { profile: { id: identity.profileId, persist: true } } : {}),
       ...(identity.vaultId ? { vault_id: identity.vaultId } : {}),
     });
     const sessionId = s.session_id;
+    await recordViewer(store, req.runId, s.viewer_url);
     updateCurrentTrace({ metadata: { notteSessionId: sessionId, traceId: getCurrentTraceId() } });
     const mask = { ...emptyMask(), selectors: () => credentialBroker().maskSelectors(req.runId) };
     const ctx: DoerCtx = { req, sessionId, store, elements: new Map(), vault, mask, siteUrls: siteUrlsFrom(sites), ...(identity.personaId ? { personaId: identity.personaId } : {}), ...(identity.vaultId ? { userVault: userVault(identity.vaultId) } : {}) };
@@ -103,6 +106,19 @@ export const runChore: RunChore = async (req, deps) => {
 function withAssumptions(instruction: string, report: Report): Report {
   const assumed = [...instruction.matchAll(/^\s*Assumed:\s*(.+)$/gim)].map((m) => m[1].trim()).filter((a) => !report.summary.includes(a));
   return assumed.length ? { ...report, summary: `${report.summary} I assumed: ${assumed.join("; ")}. Tell me if any of that is wrong.` } : report;
+}
+
+type ViewerStore = { setViewer?(runId: string, v: { liveUrl?: string; replayUrl?: string }): Promise<void> };
+
+/**
+ * Give the monitoring console a read-only live view of the doer's browser (no interactive=1, so it cannot be driven).
+ * Optional on the store; a failure never stops the chore.
+ */
+async function recordViewer(store: unknown, runId: string, viewerUrl: string | null | undefined): Promise<void> {
+  const setViewer = (store as ViewerStore).setViewer;
+  if (!viewerUrl || typeof setViewer !== "function") return;
+  const liveUrl = `${viewerUrl}${viewerUrl.includes("?") ? "&" : "?"}mode=embed-minimal`;
+  await setViewer.call(store, runId, { liveUrl }).catch(() => {});
 }
 
 export async function buildReport(ctx: DoerCtx, error?: string): Promise<Report> {
