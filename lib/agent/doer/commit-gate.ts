@@ -72,7 +72,7 @@ export async function checkCommit(ctx: CommitCtx, read: () => Promise<PageRead>,
   const page = await read();
   if (label !== undefined && !ctx.intent && (confirmsWithoutMoney(label, page) || stopsCharges(label))) return { ok: true };
   if (ctx.approval && ctx.formAtProposal !== undefined && page.form !== ctx.formAtProposal)
-    return { ok: false, reason: "the form changed after the payment was approved (method, add-ons or another field)" };
+    return { ok: false, reason: "the form changed after the payment was approved (method, account, add-ons or another field). Fill every field first, then call propose_payment again once to re-check it" };
   const payee = ctx.intent?.payee.trim().toLowerCase();
   const formValues = (): string[] => {
     try { return (JSON.parse(page.form ?? "[]") as [string, string][]).map(([, v]) => String(v ?? "").trim().toLowerCase()); } catch { return []; }
