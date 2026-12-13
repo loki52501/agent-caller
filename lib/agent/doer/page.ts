@@ -5,7 +5,8 @@ import { listFieldsJs } from "./fields";
 
 export type Element = { id: string; type: string; label: string };
 /** form: every form control's state (value, checked, selected), passwords and card fields left out (the user types the card after approval, so it must not lock the form). Locks the whole form at approval time. */
-export type PageRead = { url: string; text: string; amount: string | null; form?: string };
+/** chosen: the visible row text of each checked radio, so a "No charge" choice can be read as $0 from the page. */
+export type PageRead = { url: string; text: string; amount: string | null; form?: string; chosen?: string[] };
 
 /** Run JS in the page and return the raw string Notte gives back (a JSON-encoded value). */
 export async function evalRaw(sessionId: string, code: string): Promise<string | undefined> {
@@ -32,6 +33,7 @@ const readPageJs = (mask?: PageMask) => `(() => {
     url: location.href,
     text: document.body.innerText,
     amount: amt ? val(amt) ?? null : null,
+    chosen: [...document.querySelectorAll('input[type=radio]:checked')].map((e) => ((e.closest && e.closest('tr,label,li')) || e.parentElement || {}).innerText || ''),
     form: JSON.stringify([...document.querySelectorAll('input:not([type=hidden]):not([type=password]),select,textarea')].filter((e) => !isCard(e)).map((e) =>
       [e.name || e.id, e.type === 'radio' || e.type === 'checkbox' ? (e.checked ? 'on:' + e.value : 'off:' + e.value) : val(e)])),
   });

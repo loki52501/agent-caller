@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FakeConfirmer, MemoryStore } from "@/contracts/fakes";
 import { runGate } from "@/lib/agent/gatekeeper/decide";
-import { checkCommit } from "@/lib/agent/doer/commit-gate";
+import { checkCommit, chosenCents } from "@/lib/agent/doer/commit-gate";
 import { parseCents, type PageRead } from "@/lib/agent/doer/page";
 import { siteUrl } from "@/lib/agent/doer/tools";
 import { isSensitiveLabel } from "@/lib/trust/policy";
@@ -128,5 +128,26 @@ describe("bench: clicks that stop charges", () => {
 
   it("is off outside the bench (no label passed) and once a payment is in progress", async () => {
     expect((await checkCommit(ctx, async () => confirm)).ok).toBe(false);
+  });
+});
+
+describe("a free choice on a page with no amount field", () => {
+  it("reads $0 only from the chosen row's own text", () => {
+    expect(chosenCents(["SH 902 + SH 2210 1 stop\tThu Dec 24, 3:20 PM\tNo charge"])).toBe(0);
+    expect(chosenCents(["SH 640 Nonstop\tThu Dec 24, 7:00 AM\t+$210.00"])).toBe(-1);
+    expect(chosenCents(["Basic plan · Free trial, then $9.99/month"])).toBe(-1);
+    expect(chosenCents([])).toBe(-1);
+    expect(chosenCents(undefined)).toBe(-1);
+  });
+
+  it("an approved $0 change passes on the free row and is blocked on a priced row", async () => {
+    const store = new MemoryStore();
+    const intent = makeIntent({ runId: "r-fly", userId: "kai", payee: "BayAir", amountCents: 0, currency: "USD", pageUrl: "http://x/change", evidence: "No charge", instruction: "rebook" });
+    const d = await runGate(intent, { store, confirmer: new FakeConfirmer({ ok: true }), limits, snapshot: async () => "BayAir 0.00 No charge", objector: async () => ({ objects: false }) });
+    expect(d.state).toBe("approved");
+    const approval = d.approval;
+    const page = (row: string): PageRead => ({ url: "http://x/change", text: `Change flight · BayAir\n${row}\nConfirm flight`, amount: null, chosen: [row] });
+    expect((await checkCommit({ runId: "r-fly", store, intent, approval }, async () => page("SH 640 Nonstop +$210.00"))).ok).toBe(false);
+    expect((await checkCommit({ runId: "r-fly", store, intent, approval }, async () => page("SH 902 + SH 2210 1 stop No charge"))).ok).toBe(true);
   });
 });
