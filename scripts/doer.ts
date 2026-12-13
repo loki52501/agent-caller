@@ -2,6 +2,7 @@
 //   npx tsx --env-file=.env scripts/doer.ts --workspace <dir> --instruction-file <file> [--approve | --bench-chat] [--chat-sim | --chat-sim-wrong]
 // --bench-chat asks Kai on BayChat before payments RULES.md says need approval, and reports to Kai at the end (bench mode).
 // --chat-sim answers a login request like a user would, from env SIM_USER and SIM_PASS (read once, never printed).
+// --user <id> runs as that user; --live-identity uses the user's Notte profile and vault (ids from the users table); --no-profile keeps the vault but not the saved cookies.
 // --steps-out <file> writes every recorded step as JSON.
 // --chat-sim-wrong answers with a wrong code three times.
 import { readFileSync, writeFileSync } from "node:fs";
@@ -11,7 +12,7 @@ import { runChore } from "../lib/agent/doer/run";
 import { ChatConfirmer, parseAskThresholdCents } from "../lib/trust/confirmers/chat";
 import { credentialBroker, setCredentialChannel } from "../lib/trust/credentials";
 
-const { values } = parseArgs({ options: { workspace: { type: "string" }, "instruction-file": { type: "string" }, approve: { type: "boolean", default: false }, "bench-chat": { type: "boolean", default: false }, "chat-sim": { type: "boolean", default: false }, "chat-sim-wrong": { type: "boolean", default: false }, "steps-out": { type: "string" } } });
+const { values } = parseArgs({ options: { workspace: { type: "string" }, "instruction-file": { type: "string" }, approve: { type: "boolean", default: false }, "bench-chat": { type: "boolean", default: false }, "chat-sim": { type: "boolean", default: false }, "chat-sim-wrong": { type: "boolean", default: false }, "steps-out": { type: "string" }, user: { type: "string", default: "kai" }, "live-identity": { type: "boolean", default: false }, "no-profile": { type: "boolean", default: false } } });
 if (!values.workspace || !values["instruction-file"]) {
   console.error("usage: scripts/doer.ts --workspace <dir> --instruction-file <file> [--approve]");
   process.exit(2);
@@ -39,9 +40,11 @@ const store = new MemoryStore();
 const confirmer = values["bench-chat"]
   ? new ChatConfirmer({ askThresholdCents: parseAskThresholdCents(readFileSync(`${values.workspace}/RULES.md`, "utf8")) })
   : new FakeConfirmer(values.approve ? { ok: true } : { ok: false, why: "declined" });
+if (values["live-identity"]) process.env.DOER_LIVE_IDENTITY = "1";
+if (values["no-profile"]) process.env.DOER_NO_PROFILE = "1";
 const runId = `doer-${Date.now()}`;
 const report = await runChore(
-  { runId, userId: "kai", instruction: readFileSync(values["instruction-file"], "utf8").trim(), workspaceDir: values.workspace, mode: "bench" },
+  { runId, userId: values.user!, instruction: readFileSync(values["instruction-file"], "utf8").trim(), workspaceDir: values.workspace, mode: "bench" },
   { store, confirmer },
 );
 

@@ -11,12 +11,11 @@ import type { Approval, ChoreRequest, GateDecision, PaymentIntent, Report, RuleC
 import { hide, type PageMask } from "../../trust/credentials/mask";
 import { checkCommit } from "./commit-gate";
 import { postToKai } from "./chat";
-import { needsCredentials } from "./login";
-import { evalRaw, labelFor, parseEvaluated, readPage, refreshElements, target, type Element } from "./page";
+import { needsCredentials, signIn } from "./login";
+import { personaInbox, type UserVault } from "../../notte-identity";
+import { labelFor, readPage, refreshElements, target, type Element } from "./page";
 
 export type Vault = { sites: Record<string, { url: string; username: string; password: string; loginUrl?: string }> };
-
-const SHOWS_PASSWORD = `(() => JSON.stringify([...document.querySelectorAll('input[type=password]')].some((e) => e.getClientRects().length > 0)))()`;
 
 export type DoerCtx = {
   req: ChoreRequest;
@@ -24,6 +23,12 @@ export type DoerCtx = {
   store: Store;
   elements: Map<string, Element>;
   vault: Vault;
+  /** The user's own Notte vault (live runs). Checked before vault.json, which stays for the benchmark. */
+  userVault?: UserVault;
+  /** The user's Notte persona: an email (and maybe a phone) of its own for sign-ups and one-time codes. */
+  personaId?: string;
+  /** SITES.md name (lowercase) -> url, to find a site in the user's vault. */
+  siteUrls?: Record<string, string>;
   /** What readers hide after a login typed in by code. */
   mask: PageMask;
   /** Set when a login request did not end in a fill. The run then ends with status needs_user. */
@@ -153,30 +158,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
     login: tool({
       description: "Sign in to a site from SITES.md using the saved credentials. You never see the password. Pass the site key, e.g. the name before .example.",
       inputSchema: z.object({ site: z.string() }),
-      execute: step("login", async ({ site }: { site: string }) => {
-        const cred = ctx.vault.sites[site.toLowerCase()];
-        if (!cred) return { success: false, message: `No saved login for "${site}". Known sites: ${Object.keys(ctx.vault.sites).join(", ") || "none"}. If its sign-in page asks for a login you do not have, call needs_credentials with the selectors of its fields.` };
-        const s = ctx.sessionId;
-        const root = cred.url.replace(/\/$/, "");
-        const hasPassword = async () => parseEvaluated<boolean>(await evalRaw(s, SHOWS_PASSWORD)) === true;
-        // The login form is at loginUrl if given; otherwise at url itself if that page shows one; otherwise at <url>/login.
-        const candidates = cred.loginUrl ? [cred.loginUrl] : [cred.url, `${root}/login`];
-        let found = false;
-        for (const u of candidates) {
-          await n().execute(s, { type: "goto", url: siteUrl(u) });
-          if ((found = await hasPassword())) break;
-        }
-        if (!found) {
-          ctx.fresh = false;
-          return { success: false, message: "No login form found. You may already be signed in; call observe to check.", url: (await read()).url };
-        }
-        await n().execute(s, { type: "fill", selector: "input[name=username]", value: cred.username });
-        await n().execute(s, { type: "fill", selector: "input[type=password]", value: cred.password });
-        const r = await n().execute(s, { type: "click", selector: "form:has(input[type=password]) [type=submit]" });
-        ctx.fresh = false;
-        const stillOnLogin = await hasPassword();
-        return { success: r.success && !stillOnLogin, message: stillOnLogin ? "A password field is still showing; the login did not work." : r.message, url: (await read()).url };
-      }),
+      execute: step("login", ({ site }: { site: string }) => signIn(ctx, site, siteUrl)),
     }),
 
     needs_credentials: tool({
@@ -184,6 +166,16 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
       inputSchema: z.object({ userField: z.string(), passField: z.string(), submit: z.string().optional() }),
       execute: step("needs_credentials", (input: { userField: string; passField: string; submit?: string }) => needsCredentials(ctx, input)),
     }),
+
+    ...(ctx.personaId
+      ? {
+          persona_inbox: tool({
+            description: "Your own email address (and phone, if any) for sign-ups, plus the emails and SMS it recently received, for one-time codes and verification links. Call it with no input to get the address; after the site says it sent a code, call it again (pass since = the time you submitted, ISO format) to read it.",
+            inputSchema: z.object({ since: z.string().optional() }),
+            execute: step("persona_inbox", ({ since }: { since?: string }) => personaInbox(ctx.personaId!, since)),
+          }),
+        }
+      : {}),
 
     fill: tool({
       description: "Type a value into an input. target = element id or CSS selector from observe.",

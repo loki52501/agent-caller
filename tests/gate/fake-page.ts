@@ -5,7 +5,7 @@ type El = { tag: string; type?: string; id?: string; name?: string; value?: stri
 export const PAGE_USER = "al ice@x.test";
 export const PAGE_PASS = "p@ss w0rd: #$%";
 
-export function fakePage(opts: { host?: string } = {}) {
+export function fakePage(opts: { host?: string; /** Which logins the site accepts; default: any. */ accept?: (user: string, pass: string) => boolean } = {}) {
   const state = {
     host: opts.host ?? "bayrent.example",
     signedInAs: "",
@@ -38,7 +38,7 @@ export function fakePage(opts: { host?: string } = {}) {
     get type() { return e.type ?? "text"; },
     matches: (s: string) => test(e, s),
     getAttribute: (n: string) => attr(e, n) ?? null,
-    getClientRects: () => [1], closest: () => null,
+    getClientRects: () => (e.type === "password" && state.signedInAs ? [] : [1]), closest: () => null,
     get form() { return e.form; },
   });
   const wrapped = state.els.map(wrap);
@@ -50,12 +50,12 @@ export function fakePage(opts: { host?: string } = {}) {
     querySelectorAll: (s: string) => find(s),
   };
   const run = (code: string) => new Function("document", "location", "CSS", `return ${code}`)(doc, { href: `https://${state.host}/login`, host: state.host }, { escape: (s: string) => s });
-  const submit = () => { state.submits++; state.signedInAs = String(wrapped[0].value); };
+  const submit = () => { state.submits++; if (opts.accept && !opts.accept(String(wrapped[0].value), String(wrapped[1].value))) return; state.signedInAs = String(wrapped[0].value); };
   const sessions = {
     async execute(_id: string, a: { type: string; selector?: string; value?: string; key?: string; code?: string }) {
       if (a.type === "evaluate_js") return { success: true, data: { markdown: (v => (typeof v === "string" ? v : JSON.stringify(v)))(run(a.code!)) } };
       if (a.type === "fill") { const e = find(a.selector!)[0]; if (!e) return { success: false, message: "no element" }; e.value = a.value; return { success: true, message: "ok" }; }
-      if (a.type === "click") { const e = find(a.selector!)[0]; if (e?.id === "go") submit(); return { success: !!e, message: "ok" }; }
+      if (a.type === "click") { const e = a.selector!.startsWith("form:has") ? wrapped.find((x) => x.id === "go") : find(a.selector!)[0]; if (e?.id === "go") submit(); return { success: !!e, message: "ok" }; }
       if (a.type === "press_key") { submit(); return { success: true, message: "ok" }; }
       return { success: false, message: "unsupported" };
     },

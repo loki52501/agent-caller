@@ -1,15 +1,92 @@
 // needs_credentials: the doer only names the fields. Code asks the user, types the answer into the page, and tells the doer yes or no.
 import { notte } from "../../notte";
+import { PLACEHOLDER } from "../../notte-identity";
 import { bindRun, credentialBroker, hasCredentialChannel } from "../../trust/credentials/channel";
 import type { CredFields, CredRequest } from "../../trust/credentials/broker";
 import { isSensitiveLabel } from "../../trust/policy";
 import type { DoerCtx } from "./tools";
-import { evalRaw, parseEvaluated } from "./page";
+import { evalRaw, parseEvaluated, readPage } from "./page";
 
 export type CredentialsResult = { credentials_filled: boolean; reason: string };
 export type CredentialsInput = { userField: string; passField: string; submit?: string };
 
 const quote = (s: string) => JSON.stringify(s);
+
+const SHOWS_PASSWORD = `(() => JSON.stringify([...document.querySelectorAll('input[type=password]')].some((e) => e.getClientRects().length > 0)))()`;
+const showsPassword = async (sid: string) => parseEvaluated<boolean>(await evalRaw(sid, SHOWS_PASSWORD)) === true;
+/** The selectors of the visible password field and the username field in its form. Returns no value from the page. */
+const LOGIN_FIELDS = `(() => {
+  const p = [...document.querySelectorAll('input[type=password]')].find((e) => e.getClientRects().length > 0);
+  if (!p) return JSON.stringify(null);
+  const u = [...document.querySelectorAll('input')].find((e) => e !== p && e.form === p.form && e.getClientRects().length > 0 && !['password', 'hidden', 'submit', 'button', 'checkbox', 'radio'].includes(e.type));
+  const sel = (e) => (e.id ? '#' + CSS.escape(e.id) : e.name ? e.tagName.toLowerCase() + '[name="' + e.name + '"]' : null);
+  return JSON.stringify({ user: u ? sel(u) : null, pass: sel(p) || 'input[type=password]' });
+})()`;
+/** True when the password field still holds the vault placeholder, i.e. Notte did not swap in the real value. */
+const PASSWORD_IS_PLACEHOLDER = `(() => JSON.stringify([...document.querySelectorAll('input[type=password]')].some((e) => e.value === ${quote(PLACEHOLDER.password)})))()`;
+const SUBMIT = "form:has(input[type=password]) [type=submit]";
+
+/** SITES.md rows ("| ParaBank | what | https://... |") as lowercase name -> url, so a vault login needs no vault.json. */
+export function siteUrlsFrom(sitesMd: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of sitesMd.split("\n")) {
+    const m = /^\|\s*([^|]+?)\s*\|.*?(https?:\/\/[^\s|)]+)/.exec(line);
+    if (m && !/^-+$/.test(m[1])) out[m[1].toLowerCase()] = m[2];
+  }
+  return out;
+}
+
+/**
+ * The login tool. Order: the user's Notte vault (Notte types the real values inside the browser, from placeholders, so
+ * this process never holds the password), then vault.json (benchmark), else tell the model to use needs_credentials.
+ * No result carries a password.
+ */
+export async function signIn(ctx: DoerCtx, site: string, resolveUrl: (u: string) => string = (u) => u) {
+  const cred = ctx.vault.sites[site.toLowerCase()];
+  const lookup = cred?.url ?? ctx.siteUrls?.[site.toLowerCase()] ?? (site.includes(".") ? (/^https?:/.test(site) ? site : `https://${site}`) : undefined);
+  const inVault = Boolean(ctx.userVault && lookup && (await ctx.userVault.has(lookup).catch(() => false)));
+  if (!inVault && !cred)
+    return { success: false, message: `No saved login for "${site}". Known sites: ${Object.keys(ctx.vault.sites).join(", ") || "none"}. If its sign-in page asks for a login you do not have, call needs_credentials with the selectors of its fields.` };
+  const s = ctx.sessionId;
+  const n = notte().sessions;
+  const root = lookup!.replace(/\/$/, "");
+  // The login form is at loginUrl if given; otherwise at the url itself if that page shows one; otherwise at <url>/login.
+  const candidates = cred?.loginUrl ? [cred.loginUrl] : [lookup!, `${root}/login`];
+  let found = false;
+  for (const u of candidates) {
+    await n.execute(s, { type: "goto", url: resolveUrl(u) });
+    if ((found = await showsPassword(s))) break;
+  }
+  if (!found) {
+    ctx.fresh = false;
+    return { success: false, message: "No login form found. You may already be signed in; call observe to check.", url: (await readPage(s, ctx.mask)).url };
+  }
+  let userSel = "input[name=username]";
+  let passSel = "input[type=password]";
+  if (inVault) {
+    const f = parseEvaluated<{ user: string | null; pass: string } | null>(await evalRaw(s, LOGIN_FIELDS));
+    if (!f?.user) return { success: false, message: "Could not find the username field of the login form. Call observe and use fill by hand only for non-secret fields." };
+    [userSel, passSel] = [f.user, f.pass];
+    const field = await ctx.userVault!.loginField(lookup!).catch(() => "username" as const);
+    const a = await n.execute(s, { type: "fill", selector: userSel, value: PLACEHOLDER[field] });
+    const b = await n.execute(s, { type: "fill", selector: passSel, value: PLACEHOLDER.password });
+    if (!a.success || !b.success) return { success: false, message: "Notte could not fill the login from the vault." };
+    if (parseEvaluated<boolean>(await evalRaw(s, PASSWORD_IS_PLACEHOLDER)) === true)
+      return { success: false, message: "The vault did not fill the password for this site. Use needs_credentials." };
+  } else {
+    await n.execute(s, { type: "fill", selector: userSel, value: cred!.username });
+    await n.execute(s, { type: "fill", selector: passSel, value: cred!.password });
+  }
+  const r = await n.execute(s, { type: "click", selector: SUBMIT });
+  ctx.fresh = false;
+  const stillOnLogin = await showsPassword(s);
+  return {
+    success: r.success && !stillOnLogin,
+    message: stillOnLogin ? "A password field is still showing; the login did not work." : r.message,
+    url: (await readPage(s, ctx.mask)).url,
+    ...(inVault ? { via: "vault" } : {}),
+  };
+}
 
 async function liveHost(sessionId: string): Promise<string | undefined> {
   return parseEvaluated<{ host?: string }>(await evalRaw(sessionId, `(() => JSON.stringify({ host: location.host }))()`))?.host || undefined;
@@ -53,6 +130,11 @@ export async function needsCredentials(ctx: DoerCtx, input: CredentialsInput): P
         ? await n.execute(sid, { type: "click", selector: req.fields.submit })
         : await n.execute(sid, { type: "press_key", key: "Enter" });
       ctx.fresh = false;
+      // A login that worked is saved in the user's vault, so the next run signs in from it and nobody is asked again.
+      if (go.success && !(await showsPassword(sid)) && ctx.userVault) {
+        const saved = await ctx.userVault.save(`https://${req.host}/`, values).then(() => true, () => false);
+        await ctx.store.recordStep({ runId: ctx.req.runId, kind: "tool_call", persona: "doer", tool: "vault_save", input: { host: req.host }, output: { saved } });
+      }
       return go.success;
     },
   });
