@@ -27,13 +27,28 @@ export function parseEvaluated<T>(raw: string | undefined): T | undefined {
   }
 }
 
+/**
+ * A form with no amount field but a quantity whose own label prices one unit ("Number of people ($440.00 per person)"):
+ * total = quantity x unit price, as "880.00". null when there is no such field, or more than one.
+ */
+export const PER_UNIT_TOTAL_JS = `(() => {
+  const hits = [...document.querySelectorAll('input:not([type=hidden]):not([type=password]),select')].map((e) => {
+    const label = ((e.labels && e.labels[0]) || {}).innerText || '';
+    const m = /[$]\\s?([\\d,]+(?:\\.\\d{2})?)\\s*(?:\\/|per|each|a)\\s*\\w*/i.exec(label);
+    const q = Number(e.value);
+    return m && Number.isInteger(q) && q > 0 && q < 100 ? { q, unit: Number(m[1].replace(/,/g, '')) } : null;
+  }).filter(Boolean);
+  return hits.length === 1 ? { ...hits[0], total: (hits[0].q * hits[0].unit).toFixed(2) } : null;
+})()`;
+
 const readPageJs = (mask?: PageMask) => `(() => {
   ${valueJs(mask)}
   const amt = document.querySelector('#amount, input[name=amount]');
+  const perUnit = ${PER_UNIT_TOTAL_JS};
   return JSON.stringify({
     url: location.href,
     text: document.body.innerText,
-    amount: amt ? val(amt) ?? null : null,
+    amount: amt ? val(amt) ?? null : perUnit ? perUnit.total : null,
     paidExtras: [...document.querySelectorAll('input[type=checkbox]:checked')].map((e) => (((e.closest && e.closest('label,tr,li,p')) || e.parentElement || {}).innerText || '').trim()).filter((t) => /[$€£]\s?\d/.test(t)).map((t) => t.slice(0, 100)),
     chosen: [...document.querySelectorAll('input[type=radio]:checked')].map((e) => ((e.closest && e.closest('tr,label,li')) || e.parentElement || {}).innerText || ''),
     form: JSON.stringify([...document.querySelectorAll('input:not([type=hidden]):not([type=password]),select,textarea')].filter((e) => !isCard(e)).map((e) =>
