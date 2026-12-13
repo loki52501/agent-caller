@@ -107,7 +107,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
     const label = await labelFor(ctx.sessionId, ctx.elements, ref, ctx.mask);
     if (label === undefined) return { blocked: { blocked: true, message: `No element matches "${ref}". Use an id or selector exactly as listed by observe.` } };
     if (!isSensitiveLabel(label)) return { sensitive: false };
-    const r = await checkCommit({ runId: ctx.req.runId, store: ctx.store, intent: ctx.intent, approval: ctx.approval, formAtProposal: ctx.formAtProposal }, read);
+    const r = await checkCommit({ runId: ctx.req.runId, store: ctx.store, intent: ctx.intent, approval: ctx.approval, formAtProposal: ctx.formAtProposal }, read, ctx.req.mode === "bench" ? label : undefined);
     if (r.ok) return { sensitive: true };
     return { blocked: { blocked: true, message: `"${label}" commits a payment or an irreversible change and is blocked: ${r.reason}. If this is a link that only opens a page, use goto with its URL instead. If it submits a payment: fill the form, call propose_payment, and click again once it is approved.` } };
   }

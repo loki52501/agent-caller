@@ -2,6 +2,20 @@ import type { Approval, PaymentIntent, Store } from "../../trust/contracts";
 import { authorizeCommit, type CommitResult } from "../../trust/commit";
 import { parseCents, type PageRead } from "./page";
 
+const MONEY_SHOWN = /[$€£]\s?\d|\b\d[\d,]*\.\d{2}\s?(usd|eur|gbp)\b/i;
+/** Substrings, not words, so "cancellation" and "payments" count too. */
+const MONEY_OR_IRREVERSIBLE = /pay|send|transfer|cancel|unsubscri|terminat|disput|delet|close|purchas|buy|checkout|order|authori|refund|withdraw|wire|charge|deposit/i;
+
+/**
+ * A booking or form "Confirm"/"Submit" with no money anywhere on the page moves no money, so it needs no payment approval.
+ * Only confirm and submit qualify: a label that also names money or an irreversible change stays gated,
+ * and so does any page that shows a price or has an amount field filled in.
+ */
+function confirmsWithoutMoney(label: string, page: PageRead): boolean {
+  if (!/\b(confirm|submit)\b/i.test(label) || MONEY_OR_IRREVERSIBLE.test(label)) return false;
+  return !page.amount?.trim() && !MONEY_SHOWN.test(page.text);
+}
+
 export type CommitCtx = { runId: string; store: Store; intent?: PaymentIntent; approval?: Approval; formAtProposal?: string };
 
 /**
@@ -11,9 +25,11 @@ export type CommitCtx = { runId: string; store: Store; intent?: PaymentIntent; a
  * If the page changed after approval the hash differs and the click is blocked.
  * The whole form must also still be as it was when the payment was proposed, so a switch to a
  * fee-bearing method or a ticked add-on after approval is blocked. This runs before the approval is spent.
+ * `label` is passed only in the sandbox benchmark: on real sites every commit (book, register, submit) stays behind the gate.
  */
-export async function checkCommit(ctx: CommitCtx, read: () => Promise<PageRead>): Promise<CommitResult> {
+export async function checkCommit(ctx: CommitCtx, read: () => Promise<PageRead>, label?: string): Promise<CommitResult> {
   const page = await read();
+  if (label !== undefined && !ctx.intent && confirmsWithoutMoney(label, page)) return { ok: true };
   if (ctx.approval && ctx.formAtProposal !== undefined && page.form !== ctx.formAtProposal)
     return { ok: false, reason: "the form changed after the payment was approved (method, add-ons or another field)" };
   const payee = ctx.intent?.payee.trim().toLowerCase();

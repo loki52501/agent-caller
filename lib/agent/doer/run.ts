@@ -80,7 +80,7 @@ export const runChore: RunChore = async (req, deps) => {
           error = e instanceof Error ? e.message : String(e);
         }
         report = await buildReport(ctx, error);
-        if (!shouldRetry(report, attempt, Boolean(await store.findReceipt(req.runId)))) {
+        if (!shouldRetry(report, attempt, ctx.committed === true || Boolean(await store.findReceipt(req.runId)))) {
           if (attempt > 1) report = { ...report, summary: `${report.summary} (after ${attempt} attempts)` };
           break;
         }
@@ -116,6 +116,7 @@ export async function buildReport(ctx: DoerCtx, error?: string): Promise<Report>
     return { ...common, status: "refused", summary: `${finished?.summary ?? "The gate refused the payment."} (gate: ${decision.state}: ${decision.reasons.join(" ")})` };
   if (ctx.loginRefused) return { ...common, status: "needs_user", summary: `The login could not be filled in (${ctx.loginRefused}). Kai needs to sign in or try again.` };
   if (error || !finished) return { ...common, status: "failed", summary: error ?? "Stopped without finishing." };
-  const status = finished.status === "done" ? "failed" : finished.status; // "done" without a verified receipt is not done
-  return { ...common, status, summary: finished.status === "done" ? `Claimed done without a verified receipt. ${finished.summary}` : finished.summary, ...(receipt ? { payment: receipt } : {}) };
+  // A chore that never proposed a payment (a booking, a form) has no receipt to verify; one that proposed or paid does.
+  const unverified = finished.status === "done" && (intent !== undefined || receipt !== undefined);
+  return { ...common, status: unverified ? "failed" : finished.status, summary: unverified ? `Claimed done without a verified receipt. ${finished.summary}` : finished.summary, ...(receipt ? { payment: receipt } : {}) };
 }
