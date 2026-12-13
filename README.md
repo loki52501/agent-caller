@@ -76,7 +76,7 @@ bench/run.sh baseline codex
 bench/run.sh lessons bench.agent:TrustedCodex
 ```
 
-`npm test` runs 236 tests. The ones that need the database skip themselves without it.
+`npm test` runs 264 tests. The ones that need the database skip themselves without it.
 
 ## Layout
 
