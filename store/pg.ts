@@ -47,6 +47,21 @@ export class PgStore implements Store {
     );
   }
 
+  /** One line on the user's most recent run, for "how is it going?". */
+  async latestRun(userId: string): Promise<string> {
+    const r = await this.pool.query(
+      `select r.id, r.instruction, r.status, r.started_at, p.receipt_id, p.payee, p.amount_cents,
+              (select state from payment_intents i where i.run_id = r.id order by created_at desc limit 1) as gate
+         from runs r left join payments p on p.run_id = r.id
+        where r.user_id = $1 order by r.started_at desc limit 1`,
+      [userId],
+    );
+    if (r.rowCount === 0) return "No chores yet.";
+    const x = r.rows[0];
+    const paid = x.receipt_id ? ` Paid ${(x.amount_cents / 100).toFixed(2)} to ${x.payee}, receipt ${x.receipt_id}.` : " Nothing has been paid.";
+    return `"${String(x.instruction).slice(0, 80)}" is ${x.status}${x.gate ? `, payment gate: ${x.gate}` : ""}.${paid}`;
+  }
+
   /** Fail-open: a lost step must never stop a chore, so a failed write is logged and dropped. */
   async recordStep(step: Step) {
     const insert = `
