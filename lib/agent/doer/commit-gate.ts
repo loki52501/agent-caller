@@ -24,11 +24,11 @@ const MONEY_LABEL = /pay|purchas|buy|checkout|order|transfer|wire|withdraw|depos
 export const movesNoMoney = (label: string, page: PageRead): boolean => !MONEY_LABEL.test(label) && !showsMoney(page);
 
 /**
- * Bench only: cancelling or disputing stops money going out, so a click the chore asked for needs no payment approval,
+ * Bench only: cancelling, disputing, claiming or reporting stops money going out or asks for it back, so a click the chore asked for needs no payment approval,
  * even though the page shows the price being cancelled. A label that also pays, buys, orders or moves money stays gated.
  */
 function stopsCharges(label: string): boolean {
-  return /\b(cancel\w*|unsubscribe|terminate|dispute)\b/i.test(label) && !/pay|buy|purchas|order|checkout|transfer|send|wire|withdraw|deposit|fee/i.test(label);
+  return /\b(cancel\w*|unsubscribe|terminate|dispute|claim|report|refund)\b/i.test(label) && !/pay|buy|purchas|order|checkout|transfer|send|wire|withdraw|deposit|fee/i.test(label);
 }
 
 const EXTRA_COMMIT = /\b(register|sign ?up|book|reserve|rsvp|subscribe|enrol+|apply|get tickets?|add to cart|place order)\b/i;

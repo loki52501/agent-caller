@@ -16,6 +16,7 @@ import { needsCredentials, signIn } from "./login";
 import { fillCard, type PaymentState } from "./card";
 import { personaInbox, type UserVault } from "../../notte-identity";
 import { labelFor, readPage, refreshElements, target, type Element } from "./page";
+import { findPages } from "./find-pages";
 
 export type Vault = { sites: Record<string, { url: string; username: string; password: string; loginUrl?: string }> };
 
@@ -152,6 +153,14 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
 
   return {
     ...(ctx.req.mode === "bench" ? { report_to_user: reportToUser } : {}),
+    find_pages: tool({
+      description: "List pages that exist on the current site but may not be linked from its menus (service stop or start, cancel, move, account, billing, claims, help). Read only. Use it before deciding a site has no way to do what the chore needs.",
+      inputSchema: z.object({}),
+      execute: step("find_pages", async () => {
+        const pages = await findPages(ctx.sessionId);
+        return pages.length ? { pages, hint: "goto one of these paths on this site" } : { pages, hint: "No extra pages found." };
+      }),
+    }),
     observe: tool({
       description: "Look at the current page: URL, readable text, interactive elements (ids like B1, I2) and form fields (CSS selectors).",
       inputSchema: z.object({}),

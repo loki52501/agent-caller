@@ -117,7 +117,7 @@ describe("bench: clicks that stop charges", () => {
   const ctx = { runId: "r-cancel", store: new MemoryStore() };
 
   it("lets a requested Cancel membership or Dispute charge through in the bench, even with a price on the page", async () => {
-    for (const label of ["Cancel membership", "Cancel subscription", "Unsubscribe", "Dispute charge", "Submit dispute"])
+    for (const label of ["Cancel membership", "Cancel subscription", "Unsubscribe", "Dispute charge", "Submit dispute", "Submit claim", "Report", "Request refund"])
       expect((await checkCommit(ctx, async () => confirm, label)).ok, label).toBe(true);
   });
 
