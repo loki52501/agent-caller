@@ -11,8 +11,8 @@ import type { ConverseDeps } from "../contracts/types";
 export type VapiInboundOptions = {
   publicBaseUrl: string;
   /** Registered phone number -> user id. */
-  userForNumber: (number: string) => string | undefined;
-  nameOf?: (userId: string) => string;
+  userForNumber: (number: string) => string | undefined | Promise<string | undefined>;
+  nameOf?: (userId: string) => string | Promise<string>;
   depsFor: (userId: string) => ConverseDeps;
   /** Extra tools for the voice model, each a plain async function returning text. */
   extraTools?: Record<string, { description: string; run: (userId: string) => Promise<string> }>;
@@ -63,7 +63,8 @@ export function createVapiInbound(opts: VapiInboundOptions) {
     // If the last thing said was the agent's own question, and it is recent, the call opens by picking it up.
     const last = turns[turns.length - 1];
     const open = last && last.role === "agent" && /\?\s*$/.test(last.text.trim()) && Date.now() - new Date(last.at).getTime() < QUESTION_WINDOW_MS ? last.text.trim() : undefined;
-    const name = opts.nameOf ? ` ${opts.nameOf(userId)}` : "";
+    const first = (await opts.nameOf?.(userId))?.split(" ")[0];
+    const name = first ? ` ${first}` : "";
     const server = { url: `${base}/api/vapi/tool?token=${token}` };
     const fn = (name: string, description: string, properties: Record<string, unknown> = {}, required: string[] = []) => ({
       type: "function",
@@ -123,7 +124,7 @@ export function createVapiInbound(opts: VapiInboundOptions) {
     const msg = (body as { message?: { type?: string; call?: { customer?: { number?: string } }; toolCallList?: ToolCall[] } })?.message;
     if (path === "/api/vapi/inbound") {
       if (msg?.type !== "assistant-request") return { status: 200, json: {} };
-      const userId = opts.userForNumber(msg.call?.customer?.number ?? "");
+      const userId = await opts.userForNumber(msg.call?.customer?.number ?? "");
       if (!userId) return { status: 200, json: { error: "This number is not set up for this agent." } };
       return { status: 200, json: { assistant: await assistantFor(userId) } };
     }

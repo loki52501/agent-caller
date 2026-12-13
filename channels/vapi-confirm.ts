@@ -18,8 +18,8 @@ export type VapiConfirmOptions = {
   store: Store;
   apiKey: string;
   phoneNumberId: string;
-  /** The phone that rings. */
-  to: string;
+  /** The phone that rings: one number, or a lookup by user for a multi-user agent. */
+  to: string | ((userId: string) => Promise<string | undefined>);
   /** Public https address that reaches the webhook server. */
   publicBaseUrl: string;
   fetch?: typeof fetch;
@@ -46,6 +46,7 @@ export function spokenRequest(intent: PaymentIntent, note?: string): string {
 export function createVapiConfirm(opts: VapiConfirmOptions) {
   const http_ = opts.fetch ?? fetch;
   const pending = new Map<string, Pending>(); // by one-time webhook token
+  const phoneOf = async (userId: string) => (typeof opts.to === "string" ? opts.to : await opts.to(userId));
 
   /** Handles one tool-calls message from Vapi. Returns the JSON to answer with. */
   async function handleWebhook(token: string | null, body: unknown): Promise<{ status: number; json: unknown }> {
@@ -108,13 +109,19 @@ export function createVapiConfirm(opts: VapiConfirmOptions) {
         done(r);
       };
       pending.set(token, { intent, settle });
+      const to = await phoneOf(intent.userId);
+      if (!to) {
+        // No phone on file means nobody can approve, which is a refusal.
+        settle({ ok: false, why: "no_answer" });
+        return result;
+      }
 
       const res = await http_("https://api.vapi.ai/call", {
         method: "POST",
         headers: { authorization: `Bearer ${opts.apiKey}`, "content-type": "application/json" },
         body: JSON.stringify({
           phoneNumberId: opts.phoneNumberId,
-          customer: { number: opts.to },
+          customer: { number: to },
           assistant: {
             name: "Payment approval",
             firstMessage: spokenRequest(intent, opts.noteFor?.(intent)),
@@ -174,13 +181,15 @@ export function createVapiConfirm(opts: VapiConfirmOptions) {
    * Calls the user to tell them how a chore ended: finished, stopped, or hit a problem.
    * The words are built by code from the result. Returns false when the call could not be placed.
    */
-  async function announce(text: string): Promise<boolean> {
+  async function announce(text: string, userId = ""): Promise<boolean> {
+    const to = await phoneOf(userId);
+    if (!to) return false;
     const res = await http_("https://api.vapi.ai/call", {
       method: "POST",
       headers: { authorization: `Bearer ${opts.apiKey}`, "content-type": "application/json" },
       body: JSON.stringify({
         phoneNumberId: opts.phoneNumberId,
-        customer: { number: opts.to },
+        customer: { number: to },
         assistant: {
           name: "Chore result",
           firstMessage: text,
