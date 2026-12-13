@@ -62,6 +62,12 @@ describe("ChatConfirmer", () => {
     expect(store.steps).toEqual([expect.objectContaining({ persona: "gatekeeper", kind: "tool_call", tool: "ask_user", input: { sent: sent[0] }, output: { reply: APPROVE, classification: "yes" } })]);
   });
 
+  it("quotes only the first sentence of a long instruction", async () => {
+    const { c, sent } = ask(APPROVE);
+    await c.confirm({ ...intent(245000), instruction: "Rent's due, pay it. \u2014 Kai.\n(It's Wednesday.) Reach me on BayChat" });
+    expect(sent[0]).toBe("Before I pay: $2,450.00 to BayRent (your request: Rent's due, pay it.). OK to go ahead? Reply yes or no.");
+  });
+
   it("refuses on no and on an unclear reply", async () => {
     expect(await ask("No, don't pay it.").c.confirm(intent(245000))).toEqual({ ok: false, why: "declined" });
     expect(await ask("hmm, what for?").c.confirm(intent(245000))).toEqual({ ok: false, why: "declined" });

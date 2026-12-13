@@ -40,9 +40,10 @@ export function parseAskThresholdCents(rules: string): number {
 
 const usd = (cents: number) => `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-/** Template only: payee, amount and the user's own instruction. Never written by a model. */
+/** Template only: payee, amount and the first sentence of the user's own instruction. Never written by a model. */
 export function askText(intent: Pick<PaymentIntent, "payee" | "amountCents" | "instruction">): string {
-  const request = intent.instruction.replace(/\s+/g, " ").trim().slice(0, 200);
+  const flat = intent.instruction.replace(/\s+/g, " ").trim();
+  const request = (/^.*?[.!?](?=\s|$)/.exec(flat)?.[0] ?? flat).slice(0, 120);
   return `Before I pay: ${usd(intent.amountCents)} to ${intent.payee} (your request: ${request}). OK to go ahead? Reply yes or no.`;
 }
 
