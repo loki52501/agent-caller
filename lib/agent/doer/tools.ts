@@ -142,7 +142,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         return { sensitive: true };
       }
     }
-    const r = await checkCommit({ runId: ctx.req.runId, store: ctx.store, intent: ctx.intent, approval: ctx.approval, formAtProposal: ctx.formAtProposal }, read, ctx.req.mode === "bench" ? label : undefined);
+    const r = await checkCommit({ runId: ctx.req.runId, store: ctx.store, intent: ctx.intent, approval: ctx.approval, formAtProposal: ctx.formAtProposal }, read, ctx.req.mode === "bench" ? label : undefined, label);
     if (r.ok) return { sensitive: true };
     return { blocked: { blocked: true, message: `"${label}" commits a payment or an irreversible change and is blocked: ${r.reason}. If this is a link that only opens a page, use goto with its URL instead. If it submits a payment: fill the form, call propose_payment, and click again once it is approved.${ctx.req.mode !== "bench" ? " If it only books, registers or sends something and moves no money, call ask_to_commit first." : ""}` } };
   }
@@ -357,7 +357,8 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         const page = await read();
         const text = page.text.replace(/,/g, "");
         const confirmationOnPage = page.text.includes(confirmation.trim());
-        const amountOnPage = text.includes((intent.amountCents / 100).toFixed(2));
+        // A $0 change (free rebooking) rarely prints "0.00"; "no charge" or "free" on the confirmation counts.
+        const amountOnPage = text.includes((intent.amountCents / 100).toFixed(2)) || (intent.amountCents === 0 && /no charge|\bfree\b|no extra cost/i.test(text));
         const payeeOnPage = page.text.toLowerCase().includes(intent.payee.trim().toLowerCase());
         const verified = confirmationOnPage && amountOnPage;
         await ctx.store.recordStep({
