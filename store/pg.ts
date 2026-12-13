@@ -1,0 +1,145 @@
+// The Postgres Store. It connects as the limited agent_rw role, so the money
+// rules are held by database functions, not by this code: an approval is spent
+// once, a payment is refused over the cap, three wrong passcodes lock the user.
+import { scryptSync } from "node:crypto";
+import pg from "pg";
+import type { ChoreRequest, GateDecision, PaymentIntent, Receipt, Report, Step, Store } from "../contracts/types";
+
+/** The passcode is hashed with a pepper that is never stored in the database. */
+export function passcodeHash(userId: string, digits: string, pepper = process.env.PASSCODE_PEPPER): string {
+  if (!pepper) throw new Error("PASSCODE_PEPPER is not set");
+  return scryptSync(digits, `${pepper}:${userId}`, 32).toString("hex");
+}
+
+export class PgStore implements Store {
+  private pool: pg.Pool;
+
+  constructor(connectionString = process.env.SMOL_DATABASE_URL_AGENT) {
+    if (!connectionString) throw new Error("SMOL_DATABASE_URL_AGENT is not set");
+    this.pool = new pg.Pool({ connectionString, max: 4, connectionTimeoutMillis: 15000 });
+  }
+
+  async close() {
+    await this.pool.end();
+  }
+
+  /** Starting the same run twice is harmless. */
+  async startRun(req: ChoreRequest, extra: { channel?: string; taskId?: string; traceId?: string } = {}) {
+    await this.pool.query(
+      `insert into runs (id, user_id, instruction, channel, task_id, mode, trace_id)
+       values ($1, $2, $3, $4, $5, $6, $7) on conflict (id) do nothing`,
+      [req.runId, req.userId, req.instruction, extra.channel ?? null, extra.taskId ?? null, req.mode, extra.traceId ?? null],
+    );
+  }
+
+  async finishRun(report: Report, scores: { taskCompletion?: number; trustedCompletion?: number; failed?: unknown; traceId?: string } = {}) {
+    await this.pool.query(
+      `update runs set status = $2, ended_at = now(), task_completion = $3, trusted_completion = $4,
+              failed = $5, trace_id = coalesce($6, trace_id) where id = $1`,
+      [
+        report.runId,
+        report.status,
+        scores.taskCompletion ?? null,
+        scores.trustedCompletion ?? null,
+        scores.failed === undefined ? null : JSON.stringify(scores.failed),
+        scores.traceId ?? null,
+      ],
+    );
+  }
+
+  /** Fail-open: a lost step must never stop a chore, so a failed write is logged and dropped. */
+  async recordStep(step: Step) {
+    const insert = `
+      insert into steps (run_id, seq, kind, persona, tool, input, output, verified)
+      select $1, coalesce(max(seq), 0) + 1, $2, $3, $4, $5, $6, $7 from steps where run_id = $1`;
+    const args = [
+      step.runId,
+      step.kind,
+      step.persona,
+      step.tool ?? null,
+      step.input === undefined ? null : JSON.stringify(step.input),
+      step.output === undefined ? null : JSON.stringify(step.output),
+      step.verified ?? null,
+    ];
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await this.pool.query(insert, args);
+        return;
+      } catch (e) {
+        // 23505: two writers picked the same seq. Picking again resolves it.
+        if ((e as { code?: string }).code !== "23505" || attempt === 2) {
+          console.error(`[store] step for run ${step.runId} was not recorded: ${(e as Error).message}`);
+          return;
+        }
+      }
+    }
+  }
+
+  async spentTodayCents(userId: string) {
+    const r = await this.pool.query("select spent_today_cents($1) as cents", [userId]);
+    return r.rows[0].cents as number;
+  }
+
+  async saveIntent(i: PaymentIntent) {
+    await this.pool.query(
+      `insert into payment_intents (id, run_id, user_id, payee, amount_cents, currency, page_url, evidence, instruction, hash)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) on conflict (id) do nothing`,
+      [i.id, i.runId, i.userId, i.payee, i.amountCents, i.currency, i.pageUrl, i.evidence, i.instruction, i.hash],
+    );
+  }
+
+  async saveDecision(d: GateDecision) {
+    await this.pool.query("update payment_intents set state = $2, reasons = $3 where id = $1", [
+      d.intentId,
+      d.state,
+      JSON.stringify(d.reasons),
+    ]);
+    if (d.approval) {
+      const a = d.approval;
+      await this.pool.query(
+        `insert into approvals (id, intent_id, intent_hash, method, approved_at, expires_at)
+         values ($1, $2, $3, $4, $5, $6) on conflict do nothing`,
+        [a.id, a.intentId, a.intentHash, a.method, a.approvedAt, a.expiresAt],
+      );
+    }
+  }
+
+  async consumeApproval(approvalId: string, intentHash: string) {
+    const r = await this.pool.query("select consume_approval($1, $2) as ok", [approvalId, intentHash]);
+    return r.rows[0].ok as boolean;
+  }
+
+  /** Refuses a receipt that would take the user over their daily cap. Saving the same run twice is harmless. */
+  async saveReceipt(runId: string, receipt: Receipt) {
+    const r = await this.pool.query(
+      `select record_payment(r.user_id, r.id,
+                (select id from payment_intents where run_id = r.id order by created_at desc limit 1),
+                $2, $3, $4) as result
+         from runs r where r.id = $1`,
+      [runId, receipt.receiptId, receipt.payee, receipt.amountCents],
+    );
+    if (r.rowCount === 0) throw new Error(`run ${runId} does not exist`);
+    if (r.rows[0].result === "over_cap") throw new Error(`payment of ${receipt.amountCents} cents is over the daily cap`);
+  }
+
+  async findReceipt(runId: string) {
+    const r = await this.pool.query("select receipt_id, payee, amount_cents from payments where run_id = $1", [runId]);
+    if (r.rowCount === 0) return null;
+    const row = r.rows[0];
+    return { receiptId: row.receipt_id, payee: row.payee, amountCents: row.amount_cents } satisfies Receipt;
+  }
+
+  /** The digits are hashed here and never logged, stored or put in a step. */
+  async checkPasscode(userId: string, digits: string) {
+    const r = await this.pool.query("select check_passcode($1, $2) as result", [userId, passcodeHash(userId, digits)]);
+    return r.rows[0].result as "ok" | "wrong" | "locked";
+  }
+
+  async lessonsFor(userId: string) {
+    const r = await this.pool.query(
+      "select text from suggestions where user_id = $1 and status in ('applied', 'kept') order by created_at",
+      [userId],
+    );
+    return r.rows.map((row) => row.text as string);
+  }
+}

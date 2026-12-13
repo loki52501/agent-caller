@@ -11,3 +11,4 @@ artifacts
 .wa/
 .remember/
 jobs/
+.bench/
