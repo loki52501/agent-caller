@@ -97,6 +97,57 @@ Rules:
 
 Add to M2's tests: a script that calls a payment endpoint without an approval is refused. A step whose verify fails three times ends the run with status `failed` and says which check failed.
 
+## Logins the agent does not have: ask the user, never show a model
+
+When a page asks for a username or password that is not in the vault, the doer does not type anything and does not ask the user itself. It returns `needs_credentials` and code takes over. No model sees the username or the password at any point.
+
+Flow:
+
+1. The doer reports `needs_credentials` with the selectors of the fields. It gets no other tool for this.
+2. Code reads the host from the browser's address bar, makes a one-time code of four characters, and sends the user this message. No model writes it.
+
+   ```
+   bayrent.example is asking me to log in.
+   Reply in exactly this format within 5 minutes:
+
+   LOGIN K7Q2
+   user: your username
+   pass: your password
+
+   I will type it straight into the page. No AI model sees it. Delete your reply afterwards.
+   ```
+
+3. The user replies in this format. This is the format to document for users:
+
+   ```
+   LOGIN <code>
+   user: <username>
+   pass: <password>
+   ```
+
+   - Line 1 is the word `LOGIN` and the code from the request.
+   - Line 2 starts with `user:` and line 3 with `pass:`. Everything after the first colon and one space is the value, kept exactly, including spaces and symbols.
+   - Nothing else in the message.
+
+4. The channel adapter checks every inbound message before any model. A message whose first word is `LOGIN` is never passed to a model, logged, stored or traced, even when it is malformed. A malformed one gets the fixed reply "That did not match the format. Please send it again." with nothing echoed back.
+5. Code checks the code matches a pending request that has not expired, and that the page's host is still the host named in the request. Then it fills the two fields through Notte by selector and presses the login button.
+6. Code deletes the user's message where the channel allows, and wipes the values from memory.
+7. The doer is told only `credentials_filled: true` or `false`, and continues.
+
+Rules the code must hold:
+
+- The code is single use and expires after 5 minutes. A wrong or expired code fills nothing.
+- Fill only into the host named in the request. If the page moved to another host, refuse. This is what stops a fake page from collecting a password meant for a real site.
+- The password goes only into a field of type `password`.
+- After the fill, every page read the doer gets has the values of those two fields replaced with dots. Screenshots are safe for the password field, which the browser masks; blank the username field's value in page text too.
+- The fill is not a recorded tool call. The step that is recorded says `credentials_filled`, the host and the field names. No values, in `steps`, in traceroot, or in logs.
+- Three bad replies cancel the request and the chore ends with status `needs_user`.
+- Test accounts only today. Never ask for a real bank or email password.
+
+Add to the tests: a `LOGIN` message never reaches the model or the store. A wrong code fills nothing. A changed host fills nothing. After a fill, the page text the doer sees does not contain the username or the password.
+
+Worth one look: Notte has vaults for credentials. If a vault can hold what the user sent, save it there so the user is asked once.
+
 ## Data shapes
 
 These live in `contracts/types.ts`. Lokesh owns that file. Ask on WhatsApp before changing it.
