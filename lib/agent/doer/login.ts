@@ -44,7 +44,7 @@ export async function needsCredentials(ctx: DoerCtx, input: CredentialsInput): P
     currentHost: () => liveHost(sid).then((h) => h ?? ""),
     recordStep: (s) => ctx.store.recordStep(s),
     fill: async (req: CredRequest, values) => {
-      ctx.mask.usernames.push(values.username);
+      ctx.mask.usernames.push(values.username, values.password);
       if (!(await fieldsAreSafe(sid, req.fields))) return false;
       const n = notte().sessions;
       if (!(await n.execute(sid, { type: "fill", selector: req.fields.user, value: values.username })).success) return false;

@@ -9,6 +9,8 @@ export function fakePage(opts: { host?: string } = {}) {
   const state = {
     host: opts.host ?? "bayrent.example",
     signedInAs: "",
+    /** Extra page text, e.g. a careless page that prints the password back. */
+    echo: "",
     submits: 0,
     els: [
       { tag: "input", id: "u", name: "username", value: "", placeholder: "Username", form: "f" },
@@ -41,7 +43,7 @@ export function fakePage(opts: { host?: string } = {}) {
   });
   const wrapped = state.els.map(wrap);
   const find = (s: string) => wrapped.filter((e) => test(e, s));
-  const text = () => `Bayrent sign in\n${state.signedInAs ? `Signed in as ${state.signedInAs}. Balance 12.00` : "Please log in"}`;
+  const text = () => `Bayrent sign in\n${state.signedInAs ? `Signed in as ${state.signedInAs}. Balance 12.00` : "Please log in"}${state.echo}`;
   const doc = {
     body: { get innerText() { return text(); } },
     querySelector: (s: string) => find(s)[0] ?? null,

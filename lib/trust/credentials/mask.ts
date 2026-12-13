@@ -1,11 +1,11 @@
 // What the doer and the gatekeeper may read after a login was typed in by code. The page itself is never touched:
-// masking happens in the readers. Passwords and the filled selectors read as dots; the username is blanked in text.
+// masking happens in the readers. Passwords and the filled selectors read as dots; the typed username and password are blanked in text.
 export const DOTS = "••••";
 
 export type PageMask = {
   /** CSS selectors of the fields code filled for this run. */
   selectors(): string[];
-  /** Kept in this closure only, for the life of the run. */
+  /** The username and password typed by code, blanked in every string the readers return. Kept in this closure only, for the life of the run. */
   usernames: string[];
 };
 

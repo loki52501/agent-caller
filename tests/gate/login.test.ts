@@ -131,6 +131,16 @@ describe("needs_credentials", () => {
     expect(seen).toContain("hello");
   });
 
+  it("blanks the password in page text too, if a page prints it back", async () => {
+    const s = setup();
+    useChannel((code) => [reply(code)]);
+    await s.call("needs_credentials", FIELDS);
+    page.state.echo = `\nYour password is ${PAGE_PASS}`;
+    const seen = JSON.stringify([await s.call("observe", {}), await readPage("s1", s.ctx.mask), await pageSnapshot("s1", s.ctx.mask)]);
+    expect(seen).toContain("Your password is");
+    expect(seen).not.toContain(PAGE_PASS);
+  });
+
   it("records only credentials_filled with the host and selectors, and the tool step has no values", async () => {
     const s = setup();
     useChannel((code) => [reply(code)]);
