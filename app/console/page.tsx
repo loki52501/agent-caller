@@ -7,12 +7,21 @@ import "./console.css";
 
 type Layer = "channel" | "ai" | "tools" | "store" | "owner";
 type LayerMs = Record<Layer, number>;
-type Trace = { url?: string; costUsd: number | null; tokensIn: number | null; tokensOut: number | null; seconds: number | null; errors: number; spans: number | null };
+type Trace = { id?: string; url?: string; costUsd: number | null; tokensIn: number | null; tokensOut: number | null; seconds: number | null; errors: number; spans: number | null };
 type Run = {
   id: string; user_id: string; user_name: string | null; instruction: string; status: string; mode: string; channel: string | null;
   started_at: string; ended_at: string | null; viewer_url: string | null; gate: string | null;
   steps: Record<string, number> | null; payment: { payee: string; cents: number } | null; trace: Trace | null; layerMs?: LayerMs;
+  waiting: { payee: string; cents: number; since: string } | null; last_tool: string | null;
 };
+type Stat = { calls: number; errors: number; totalMs: number; p50: number | null; p95: number | null };
+type Usage = {
+  runsCovered: number; aiMs: number; toolMs: number;
+  models: Array<Stat & { model: string; tokensIn: number; tokensOut: number; cached: number; costUsd: number }>;
+  tools: Array<Stat & { tool: string }>;
+};
+type Span = { id: string; kind: "ai" | "tool"; name: string; startMs: number; ms: number; status: string; model: string | null; tokensIn: number | null; tokensOut: number | null; cached: number | null; costUsd: number | null; input: string | null; output: string | null };
+type TraceDetail = { url?: string; spans: Span[]; totals: { aiCalls: number; toolCalls: number; aiMs: number; toolMs: number; tokensIn: number; tokensOut: number; cached: number; costUsd: number } };
 type Data = {
   at: string; tracerootReachable: boolean;
   kpi: { requests: number; running: number; donePct: number | null; medianMs: number | null; paidCents: number };
@@ -24,6 +33,8 @@ type Data = {
   models: Array<{ role: string; model: string; isDefault: boolean }>;
   runs: Run[];
   signals: Array<{ id: string; title: string; summary?: string; hits: number | null }>;
+  usage?: Usage;
+  gate: Array<{ state: string; n: number }>;
 };
 type Step = { seq: number; kind: string; persona: string; tool: string | null; primitive: string | null; verified: boolean | null; input: string | null; output: string | null; layer: Layer; ms: number; startMs: number };
 type Detail = { run: Run; steps: Step[] };
@@ -88,9 +99,18 @@ function Login({ onDone }: { onDone: () => void }) {
   );
 }
 
-function TraceView({ id, onBack }: { id: string; onBack: () => void }) {
+function TraceView({ id, traceId, onBack }: { id: string; traceId?: string; onBack: () => void }) {
   const [d, setD] = useState<Detail>();
   const [sel, setSel] = useState<number>();
+  const [tr, setTr] = useState<TraceDetail>();
+  const [span, setSpan] = useState<string>();
+  useEffect(() => {
+    if (!traceId) return;
+    const load = () => fetch(`/api/console/trace?id=${traceId}`, { cache: "no-store" }).then(async (r) => r.ok && setTr(await r.json())).catch(() => {});
+    void load();
+    const t = setInterval(load, 6000);
+    return () => clearInterval(t);
+  }, [traceId]);
   useEffect(() => {
     const load = () => fetch(`/api/console/run?id=${encodeURIComponent(id)}`, { cache: "no-store" }).then(async (r) => r.ok && setD(await r.json())).catch(() => {});
     void load();
@@ -102,6 +122,9 @@ function TraceView({ id, onBack }: { id: string; onBack: () => void }) {
   const ms = ORDER.reduce((m, l) => ({ ...m, [l]: d.steps.filter((s) => s.layer === l).reduce((n, s) => n + s.ms, 0) }), {} as LayerMs);
   const step = d.steps.find((s) => s.seq === sel);
   const running = d.run.status === "running";
+  const spanTotal = Math.max(1, (tr?.spans ?? []).reduce((n, s) => Math.max(n, s.startMs + s.ms), 0));
+  const picked = tr?.spans.find((s) => s.id === span);
+  const waitingStep = running ? [...d.steps].reverse()[0] : undefined;
   return (
     <>
       <p><a href="#" onClick={(e) => { e.preventDefault(); onBack(); }}>&lt; Traces</a></p>
@@ -121,7 +144,43 @@ function TraceView({ id, onBack }: { id: string; onBack: () => void }) {
         </>
       )}
 
-      <h2>Timeline</h2>
+      {running && waitingStep && ["model", "objector", "propose_payment"].includes(waitingStep.tool ?? "") && (
+        <div className="sheet pad" style={{ marginTop: 12, borderLeft: "4px solid var(--saffron)", background: "var(--saffron-wash)" }}><b>Waiting for the user.</b> The gate has asked for approval and the run is paused until they answer.</div>
+      )}
+
+      <h2>Model calls and tool calls, from traceroot</h2>
+      {!tr ? <div className="sheet pad mute">{traceId ? "Loading from traceroot…" : "traceroot has no trace for this run."}</div> : (
+        <>
+          <div className="sheet kpis">
+            <div className="kpi"><div className="v">{tr.totals.aiCalls}</div><div className="k">Model calls</div></div>
+            <div className="kpi"><div className="v">{dur(tr.totals.aiMs)}</div><div className="k">Model time</div></div>
+            <div className="kpi"><div className="v">{tr.totals.toolCalls}</div><div className="k">Tool calls</div></div>
+            <div className="kpi"><div className="v">{dur(tr.totals.toolMs)}</div><div className="k">Tool time</div></div>
+            <div className="kpi"><div className="v">{tr.totals.tokensIn.toLocaleString()}</div><div className="k">Tokens in</div></div>
+            <div className="kpi"><div className="v">{tr.totals.cached ? pct(tr.totals.cached / Math.max(1, tr.totals.tokensIn)) : "–"}</div><div className="k">From cache</div></div>
+            <div className="kpi"><div className="v">{tr.totals.tokensOut.toLocaleString()}</div><div className="k">Tokens out</div></div>
+            <div className="kpi"><div className="v">{usd(tr.totals.costUsd)}</div><div className="k">Cost</div></div>
+          </div>
+          <div className="sheet timeline" style={{ marginTop: 10, maxHeight: 520, overflowY: "auto" }}>
+            {tr.spans.map((s, i) => (
+              <div key={s.id} className={`trow${span === s.id ? " sel" : ""}`} style={{ gridTemplateColumns: "230px 1fr 250px" }} onClick={() => setSpan(span === s.id ? undefined : s.id)}>
+                <div className="label"><span className="mono mute">{i + 1}</span> <b style={{ color: s.kind === "ai" ? "var(--l-ai)" : "var(--l-tools)" }}>{s.kind === "ai" ? "AI" : s.name.replace(/^tool\./, "")}</b> {s.kind === "ai" && <span className="mono mute">{s.model}</span>}{s.status && s.status !== "OK" && <span className="tag failed" style={{ marginLeft: 6 }}>{s.status}</span>}</div>
+                <div className="track"><div className="bar" style={{ left: `${(s.startMs / spanTotal) * 100}%`, width: `${Math.max(0.3, (s.ms / spanTotal) * 100)}%`, background: s.kind === "ai" ? "var(--l-ai)" : "var(--l-tools)" }} /></div>
+                <div className="mono mute" style={{ textAlign: "right" }}>{dur(s.ms)}{s.kind === "ai" ? ` · ${(s.tokensIn ?? 0).toLocaleString()} in · ${s.tokensOut ?? 0} out · ${usd(s.costUsd)}` : ""}</div>
+              </div>
+            ))}
+          </div>
+          {picked && (
+            <div className="sheet pad" style={{ display: "grid", gap: 10, marginTop: 10 }}>
+              <div><b>{picked.kind === "ai" ? `Model call, ${picked.model}` : picked.name}</b> <span className="mute">· {dur(picked.ms)} · started at {dur(picked.startMs)}</span></div>
+              <div><div className="mute" style={{ fontSize: 11, fontWeight: 700 }}>{picked.kind === "ai" ? "PROMPT" : "INPUT"}</div><pre>{picked.input ?? "not recorded"}</pre></div>
+              <div><div className="mute" style={{ fontSize: 11, fontWeight: 700 }}>{picked.kind === "ai" ? "REPLY" : "RESULT"}</div><pre>{picked.output ?? "not recorded"}</pre></div>
+            </div>
+          )}
+        </>
+      )}
+
+      <h2>Steps, gate and approvals, from the database</h2>
       <div className="sheet timeline">
         {d.steps.map((s) => (
           <div key={s.seq} className={`trow${sel === s.seq ? " sel" : ""}`} onClick={() => setSel(sel === s.seq ? undefined : s.seq)}>
@@ -187,7 +246,18 @@ export default function Console() {
   const total = sum(data.layers.ms) || 1;
   const cost = data.runs.reduce((n, r) => n + (r.trace?.costUsd ?? 0), 0);
   const tokensIn = data.runs.reduce((n, r) => n + (r.trace?.tokensIn ?? 0), 0);
-  const map: Layer[] = ["channel", "ai", "tools", "store"];
+  // Model and tool time come from traceroot's spans. Waiting and store time come from the recorded steps.
+  const u = data.usage;
+  const mix: LayerMs = { channel: data.layers.ms.channel, ai: u?.aiMs ?? data.layers.ms.ai, tools: u?.toolMs ?? data.layers.ms.tools, store: data.layers.ms.store, owner: data.layers.ms.owner };
+  const mixTotal = sum(mix) || 1;
+  const aiCalls = u?.models.reduce((n, m) => n + m.calls, 0) ?? data.layers.calls.ai;
+  const aiCost = u?.models.reduce((n, m) => n + m.costUsd, 0) ?? cost;
+  const aiP95 = u?.models.reduce((n, m) => Math.max(n, m.p95 ?? 0), 0) ?? null;
+  const toolCalls = u?.tools.reduce((n, t) => n + t.calls, 0) ?? data.layers.calls.tools;
+  const toolErrors = u?.tools.reduce((n, t) => n + t.errors, 0) ?? 0;
+  const msgIn = data.turns.filter((t) => t.role === "user").reduce((n, t) => n + t.n, 0);
+  const msgOut = data.turns.filter((t) => t.role !== "user").reduce((n, t) => n + t.n, 0);
+  const storeRows = data.tables.reduce((n, t) => n + t.rows, 0);
 
   const traces = (
     <div className="sheet" style={{ overflowX: "auto" }}>
@@ -199,7 +269,7 @@ export default function Console() {
               <td className="mono">{clock(r.started_at)}</td>
               <td>{r.user_name ?? r.user_id}</td>
               <td style={{ maxWidth: 360 }}>{r.instruction.slice(0, 90)}<div className="mono mute">{r.id} · {r.mode}{r.channel ? ` · ${r.channel}` : ""}</div></td>
-              <td><span className={`tag ${r.status}`}>{r.status}</span></td>
+              <td>{r.waiting ? <span className="tag needs_user">waiting for you</span> : <span className={`tag ${r.status}`}>{r.status}</span>}</td>
               <td className="mono">{r.gate ?? "–"}</td>
               <td><Strip ms={r.layerMs} thin /></td>
               <td className="num mono">{dur(sum(r.layerMs) || null)}</td>
@@ -241,21 +311,43 @@ export default function Console() {
               <div className="kpi"><div className="v">{usd(data.kpi.paidCents / 100)}</div><div className="k">Paid by the agent</div></div>
             </div>
             {!data.tracerootReachable && <p className="mute" style={{ marginTop: 8 }}>traceroot did not answer, so cost and tokens are missing.</p>}
+            {data.runs.filter((r) => r.waiting).map((r) => (
+              <div key={r.id} className="sheet pad" style={{ marginTop: 10, borderLeft: "4px solid var(--saffron)", background: "var(--saffron-wash)", cursor: "pointer" }} onClick={() => { setScreen("Traces"); setOpen(r.id); }}>
+                <b>Waiting for {r.user_name ?? r.user_id} to approve {usd(r.waiting!.cents / 100)} to {r.waiting!.payee}.</b> Asked {dur(Date.now() - new Date(r.waiting!.since).getTime())} ago. Nothing is paid until they answer.
+              </div>
+            ))}
 
             <h2>The four layers</h2>
             <div className="map">
-              {map.map((l) => (
-                <div key={l} className="box" style={{ ["--c" as string]: LAYER[l].color }}>
-                  <div className="name">{LAYER[l].label.toUpperCase()}</div>
-                  <div className="big">{data.layers.calls[l].toLocaleString()} <span className="sub">steps</span></div>
-                  <div className="sub">{pct(data.layers.ms[l] / total)} of time · {dur(data.layers.ms[l])}</div>
-                </div>
-              ))}
+              <div className="box" style={{ ["--c" as string]: LAYER.channel.color }} onClick={() => go("Channels")}>
+                <div className="name">CHANNEL</div>
+                <div className="big">{msgIn} <span className="sub">in</span> / {msgOut} <span className="sub">out</span></div>
+                <div className="sub">messages in 24 hours · {data.layers.calls.owner} approvals and questions</div>
+                <div className="sub">waited for you {dur(data.layers.ms.owner)}</div>
+              </div>
+              <div className="box" style={{ ["--c" as string]: LAYER.ai.color }} onClick={() => go("Models")}>
+                <div className="name">AI</div>
+                <div className="big">{aiCalls.toLocaleString()} <span className="sub">model calls</span></div>
+                <div className="sub">{pct(mix.ai / mixTotal)} of time · {dur(mix.ai)}</div>
+                <div className="sub">p95 {dur(aiP95)} · {usd(aiCost)}</div>
+              </div>
+              <div className="box" style={{ ["--c" as string]: LAYER.tools.color }} onClick={() => go("Tools")}>
+                <div className="name">TOOLS</div>
+                <div className="big">{toolCalls.toLocaleString()} <span className="sub">tool calls</span></div>
+                <div className="sub">{pct(mix.tools / mixTotal)} of time · {dur(mix.tools)}</div>
+                <div className="sub">{toolCalls ? pct(toolErrors / toolCalls) : "0%"} blocked or failed</div>
+              </div>
+              <div className="box" style={{ ["--c" as string]: LAYER.store.color }} onClick={() => go("Store")}>
+                <div className="name">STORE</div>
+                <div className="big">{storeRows.toLocaleString()} <span className="sub">rows</span></div>
+                <div className="sub">{pct(mix.store / mixTotal)} of time · {dur(mix.store)}</div>
+                <div className="sub">{data.tables.length} tables</div>
+              </div>
             </div>
-            <div style={{ marginTop: 12 }}><Strip ms={data.layers.ms} /></div>
+            <div style={{ marginTop: 12 }}><Strip ms={mix} /></div>
             <div className="legend">
-              {ORDER.map((l) => <span key={l}><i style={{ background: LAYER[l].color }} />{LAYER[l].label} <b>{pct(data.layers.ms[l] / total)}</b></span>)}
-              <span className="mute">waiting for you: {dur(data.layers.ms.owner)} across {data.layers.calls.owner} approvals and questions</span>
+              {ORDER.map((l) => <span key={l}><i style={{ background: LAYER[l].color }} />{LAYER[l].label} <b>{pct(mix[l] / mixTotal)}</b> <span className="mute mono">{dur(mix[l])}</span></span>)}
+              <span className="mute">model and tool time from traceroot, over the {data.usage?.runsCovered ?? 0} most recent runs</span>
             </div>
 
             <h2>Recent traces</h2>
@@ -270,7 +362,7 @@ export default function Console() {
           </>
         )}
 
-        {screen === "Traces" && (open ? <TraceView id={open} onBack={() => setOpen(undefined)} /> : traces)}
+        {screen === "Traces" && (open ? <TraceView id={open} traceId={data.runs.find((r) => r.id === open)?.trace?.id} onBack={() => setOpen(undefined)} /> : traces)}
 
         {screen === "Models" && (
           <>
@@ -296,6 +388,19 @@ export default function Console() {
               <datalist id="models">{MODEL_CHOICES.map((c) => <option key={c} value={c} />)}</datalist>
             </div>
             <p className="mute" style={{ marginTop: 8 }}>A change applies to the next model call, within about fifteen seconds, with no restart.</p>
+            <h2>Calls by model, from traceroot</h2>
+            <div className="sheet">
+              <table>
+                <thead><tr><th>Model</th><th className="num">Calls</th><th className="num">Tokens in</th><th className="num">From cache</th><th className="num">Tokens out</th><th className="num">Cost</th><th className="num">p50</th><th className="num">p95</th><th className="num">Errors</th></tr></thead>
+                <tbody>
+                  {(u?.models ?? []).map((m) => (
+                    <tr key={m.model}><td className="mono"><b>{m.model}</b></td><td className="num mono">{m.calls}</td><td className="num mono">{m.tokensIn.toLocaleString()}</td><td className="num mono">{m.cached ? pct(m.cached / Math.max(1, m.tokensIn)) : "–"}</td><td className="num mono">{m.tokensOut.toLocaleString()}</td><td className="num mono">{usd(m.costUsd)}</td><td className="num mono">{dur(m.p50)}</td><td className="num mono">{dur(m.p95)}</td><td className="num mono" style={m.errors ? { color: "var(--brick)" } : undefined}>{m.errors || "–"}</td></tr>
+                  ))}
+                  {!u?.models.length && <tr><td colSpan={9} className="mute">No model calls found in traceroot for the recent runs.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+            <p className="mute" style={{ marginTop: 8 }}>Over the {u?.runsCovered ?? 0} most recent runs.</p>
             <h2>Cost and tokens by run</h2>
             <div className="sheet">
               <table>
@@ -313,7 +418,26 @@ export default function Console() {
 
         {screen === "Tools" && (
           <>
-            <h2>Every tool, slowest first</h2>
+            <h2>Tool calls, from traceroot</h2>
+            <div className="sheet">
+              <table>
+                <thead><tr><th>Tool</th><th className="num">Calls</th><th className="num">Blocked or failed</th><th className="num">Total time</th><th className="num">p50</th><th className="num">p95</th><th>Share of tool time</th></tr></thead>
+                <tbody>
+                  {(u?.tools ?? []).map((t) => (
+                    <tr key={t.tool}><td><b>{t.tool}</b></td><td className="num mono">{t.calls}</td><td className="num mono" style={t.errors ? { color: "var(--brick)" } : undefined}>{t.errors || "–"}</td><td className="num mono">{dur(t.totalMs)}</td><td className="num mono">{dur(t.p50)}</td><td className="num mono">{dur(t.p95)}</td>
+                      <td><div className="strip thin"><span style={{ flexGrow: t.totalMs, flexBasis: 0, background: "var(--l-tools)" }} /><span style={{ flexGrow: Math.max(0, (u?.toolMs ?? 0) - t.totalMs), flexBasis: 0, background: "transparent" }} /></div></td></tr>
+                  ))}
+                  {!u?.tools.length && <tr><td colSpan={7} className="mute">No tool calls found in traceroot for the recent runs.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+            <h2>Gate decisions</h2>
+            <div className="sheet"><table><thead><tr><th>Decision</th><th className="num">Payments proposed</th></tr></thead><tbody>
+              {data.gate.map((g) => <tr key={g.state}><td className="mono">{g.state}</td><td className="num mono">{g.n}</td></tr>)}
+              {data.gate.length === 0 && <tr><td colSpan={2} className="mute">No payments proposed yet.</td></tr>}
+            </tbody></table></div>
+            <p className="mute" style={{ marginTop: 8 }}>Approvals and questions waited {dur(data.layers.ms.owner)} for the user, across {data.layers.calls.owner} of them.</p>
+            <h2>Recorded steps by tool, from the database</h2>
             <div className="sheet">
               <table>
                 <thead><tr><th>Tool</th><th>Layer</th><th>Kind</th><th className="num">Calls</th><th className="num">Blocked or failed</th><th className="num">Total time</th><th className="num">Average</th><th>Share of time</th></tr></thead>

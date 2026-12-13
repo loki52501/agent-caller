@@ -87,6 +87,8 @@ if (process.env.CONFIRMER === "vapi") {
         apiKey: env("VAPI_API_KEY"),
         phoneNumberId: env("VAPI_PHONE_NUMBER_ID"),
         publicBaseUrl: env("PUBLIC_BASE_URL"),
+        // Anyone may register by calling or texting, unless OPEN_SIGNUP=off, which limits it to invited numbers.
+        openSignup: process.env.OPEN_SIGNUP !== "off",
         onRegistered: async ({ phone, name, telegramCode }) => {
           const bot = process.env.TELEGRAM_BOT_USERNAME?.trim();
           if (sms) await sendSms(sms, phone, `Welcome ${name.split(" ")[0]}. Your agent account is ready. Call or text this number any time.${bot ? ` To use Telegram too, open https://t.me/${bot}?start=${telegramCode}` : ""} I will never ask for your passcode by text.`);
@@ -100,8 +102,8 @@ if (process.env.CONFIRMER === "vapi") {
         authToken: env("TWILIO_AUTH_TOKEN"),
         publicUrl: `${env("PUBLIC_BASE_URL").replace(/\/$/, "")}${smsPath}`,
         userForNumber: userForPhone,
-        hasInvite: (n) => accounts.hasInviteFor(n).catch(() => false),
-        startSignup: (n) => signup!.callToSignUp(n),
+        hasInvite: async (n) => signup!.openSignup || (await accounts.hasInviteFor(n).catch(() => false)),
+        startSignup: (n) => signup!.startFor(n),
         converse: (userId, text) => converse({ userId, channel: "sms", text }, depsFor(userId)),
         send: async (to, text) => void (await sendSms(sms, to, text)),
       })
