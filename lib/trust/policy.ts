@@ -35,3 +35,13 @@ export function pageMismatch(pageText: string, payee: string, amountUsd: number)
   if (!text.includes(payee.trim().toLowerCase())) return `The payee "${payee}" is not on the page.`;
   return undefined;
 }
+
+const SENSITIVE_PATH = /(pay|payment|transfer|cancel|dispute|refund|subscribe|unsubscribe)/i;
+
+/** Requests that could move money or change an account. GETs never count. */
+export function isSensitiveEndpoint(method: string, url: string): boolean {
+  if (method.toUpperCase() === "GET") return false;
+  let path = url;
+  try { path = new URL(url, "http://local").pathname; } catch {}
+  return SENSITIVE_PATH.test(path);
+}
