@@ -170,9 +170,3 @@ export function createCredentialBroker(deps: CredentialDeps) {
 }
 
 export type CredentialBroker = ReturnType<typeof createCredentialBroker>;
-
-/** JS expression to run in the page before reading text: blanks the filled inputs and every password input. */
-export function MASK_INPUTS_JS(selectors: string[]): string {
-  const sel = JSON.stringify([...selectors, "input[type=password]"].join(","));
-  return `(function(){document.querySelectorAll(${sel}).forEach(function(e){e.setAttribute("value","");e.value="";});})()`;
-}

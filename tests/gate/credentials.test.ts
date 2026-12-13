@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Step } from "@/contracts/types";
-import { createCredentialBroker, MASK_INPUTS_JS, type CredRequest } from "@/lib/trust/credentials";
+import { createCredentialBroker, valueJs, type CredRequest } from "@/lib/trust/credentials";
 
 const fields = { user: "#u", pass: "#p", submit: "#go" };
 const USER = "al ice@x.test";
@@ -172,9 +172,10 @@ I will type it straight into the page. No AI model sees it. Delete your reply af
     }
   });
 
-  it("MASK_INPUTS_JS targets selectors and password inputs", () => {
-    const js = MASK_INPUTS_JS(["#u", "#p"]);
+  it("the page-side reader masks passwords and filled selectors without writing to the page", () => {
+    const js = valueJs({ selectors: () => ["#u"], usernames: [] });
     expect(js).toContain("#u");
     expect(js).toContain("input[type=password]");
+    expect(js).not.toMatch(/\.value\s*=[^=]|setAttribute/);
   });
 });
