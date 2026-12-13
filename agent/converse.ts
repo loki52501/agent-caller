@@ -1,0 +1,107 @@
+// The model that talks with the user. It knows who they are and what it is doing for
+// them, because it loads their memory and the recent conversation on every message,
+// and both live in Postgres, so a restart forgets nothing.
+//
+// It never does a chore itself. It starts one through startChore and reports on it.
+import { generateText, stepCountIs, tool } from "ai";
+import { z } from "zod";
+import type { Converse, ConverseDeps, MemoryItem } from "../contracts/types";
+import { model } from "../lib/llm";
+
+const HISTORY_TURNS = 12;
+
+export function systemPrompt(items: MemoryItem[], now = new Date()): string {
+  const of = (kind: MemoryItem["kind"]) => items.filter((i) => i.kind === kind).map((i) => `- ${i.key}: ${i.value}`).join("\n") || "- nothing yet";
+  return `You are a personal agent that does money chores for one person: paying bills, cancelling memberships, disputing charges, booking things. You talk with them over text or voice, so keep replies to one or two short sentences.
+
+Today is ${now.toISOString().slice(0, 10)}.
+
+What you remember about this person.
+Preferences:
+${of("preference")}
+Facts:
+${of("fact")}
+What you are doing for them now:
+${of("task")}
+
+How to work:
+- When they ask for a chore, call start_chore once with a complete instruction in their words plus any preference above that applies. Then tell them it has started. Do not claim it is finished.
+- When they ask how something is going, call status and report what it says. Never guess.
+- When they tell you a lasting preference or fact about themselves, call remember, then confirm what you saved in a few words.
+- When they ask you to forget something, call forget.
+- Never ask for and never remember a passcode, a password, a card number or an ID number. If one is needed, the system asks for it by a separate secure message. If they send one anyway, tell them not to and do not repeat it.
+- Money only moves after the person approves it on a phone call with their passcode. You cannot approve a payment and you cannot skip that call.`;
+}
+
+export type Generate = (args: {
+  system: string;
+  messages: Array<{ role: "user" | "assistant"; content: string }>;
+  tools: ReturnType<typeof buildTools>;
+}) => Promise<{ text: string }>;
+
+const realGenerate: Generate = async ({ system, messages, tools }) => {
+  const r = await generateText({ model: model(), system, messages, tools, stopWhen: [stepCountIs(6)] });
+  return { text: r.text };
+};
+
+export function buildTools(userId: string, deps: ConverseDeps) {
+  return {
+    remember: tool({
+      description: "Save a lasting preference or fact about the user, or what you are doing for them now. Saving the same kind and key again replaces it.",
+      inputSchema: z.object({ kind: z.enum(["preference", "fact", "task"]), key: z.string(), value: z.string() }),
+      execute: async (item: { kind: MemoryItem["kind"]; key: string; value: string }) => {
+        try {
+          await deps.memory.remember(userId, item);
+          return { saved: true };
+        } catch (e) {
+          return { saved: false, reason: (e as Error).message };
+        }
+      },
+    }),
+    forget: tool({
+      description: "Remove one remembered item.",
+      inputSchema: z.object({ kind: z.enum(["preference", "fact", "task"]), key: z.string() }),
+      execute: async ({ kind, key }: { kind: MemoryItem["kind"]; key: string }) => {
+        await deps.memory.forget(userId, kind, key);
+        return { forgotten: true };
+      },
+    }),
+    start_chore: tool({
+      description: "Start a chore in the background. Returns at once with a run id. The chore reports back on its own when it ends.",
+      inputSchema: z.object({ instruction: z.string() }),
+      execute: async ({ instruction }: { instruction: string }) => {
+        const { runId } = await deps.startChore(instruction);
+        await deps.memory.remember(userId, { kind: "task", key: "current", value: `${instruction} (run ${runId}, started)` }).catch(() => {});
+        return { started: true, runId };
+      },
+    }),
+    status: tool({
+      description: "One line on the user's latest chore.",
+      inputSchema: z.object({}),
+      execute: async () => ({ status: await deps.status() }),
+    }),
+  };
+}
+
+export function makeConverse(generate: Generate = realGenerate): Converse {
+  return async (msg, deps) => {
+    const [items, turns] = await Promise.all([deps.memory.recall(msg.userId), deps.memory.history(msg.userId, HISTORY_TURNS)]);
+    await deps.memory.appendTurn(msg.userId, { role: "user", channel: msg.channel, text: msg.text, at: new Date().toISOString() });
+    let reply: string;
+    try {
+      const out = await generate({
+        system: systemPrompt(items),
+        messages: [...turns.map((t) => ({ role: t.role === "user" ? ("user" as const) : ("assistant" as const), content: t.text })), { role: "user", content: msg.text }],
+        tools: buildTools(msg.userId, deps),
+      });
+      reply = out.text.trim() || "Done.";
+    } catch (e) {
+      console.error(`[converse] model call failed: ${(e as Error).message}`);
+      reply = "I could not think that through just now. Please send it again.";
+    }
+    await deps.memory.appendTurn(msg.userId, { role: "agent", channel: msg.channel, text: reply, at: new Date().toISOString() });
+    return reply;
+  };
+}
+
+export const converse: Converse = makeConverse();
