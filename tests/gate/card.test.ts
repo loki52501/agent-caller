@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryStore } from "@/contracts/fakes";
 import { buildDoerTools, type DoerCtx } from "@/lib/agent/doer/tools";
 import { fillCard, CARD_PLACEHOLDER, type PaymentsApi, type PaymentState } from "@/lib/agent/doer/card";
@@ -36,7 +36,8 @@ const swapping = () => {
   const exec = page.sessions.execute.bind(page.sessions);
   page.sessions.execute = async (id, a) => exec(id, a.type === "fill" && Object.values(CARD_PLACEHOLDER).includes(a.value as never) ? { ...a, value: REAL } : a);
 };
-beforeEach(() => { page = fakePage(); });
+beforeEach(() => { page = fakePage(); process.env.SHARED_WALLET_USER = "kai"; });
+afterEach(() => { delete process.env.SHARED_WALLET_USER; });
 
 describe("fill_card", () => {
   it("refuses before approval: nothing typed, no payment requested", async () => {
