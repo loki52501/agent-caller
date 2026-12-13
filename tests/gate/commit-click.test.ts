@@ -25,6 +25,21 @@ async function approved() {
 }
 
 describe("doer commit click", () => {
+  it("finds a payee that exists only as a form value (ParaBank types it into an input)", async () => {
+    const { ctx } = await approved();
+    const form = JSON.stringify([["payee.name", "BayRent"], ["amount", "2450.00"]]);
+    const locked = { ...ctx, formAtProposal: form };
+    const r = await checkCommit(locked, async () => ({ url: "http://x/billpay", text: "Bill Payment Service\nSend Payment", amount: "2450.00", form }));
+    expect(r).toEqual({ ok: true });
+  });
+
+  it("still blocks when the payee is neither in the text nor in any form value", async () => {
+    const { ctx } = await approved();
+    const form = JSON.stringify([["payee.name", "Someone Else"], ["amount", "2450.00"]]);
+    const r = await checkCommit({ ...ctx, formAtProposal: form }, async () => ({ url: "http://x/billpay", text: "Send Payment", amount: "2450.00", form }));
+    expect(r.ok).toBe(false);
+  });
+
   it("is blocked, without spending the approval, when the payment method changed after approval", async () => {
     const { ctx } = await approved();
     const bank = JSON.stringify([["amount", "2450.00"], ["method", "on:bank"], ["method", "off:card"]]);
