@@ -67,8 +67,14 @@ export async function createIdentity(userId: string, opts: { persona?: boolean }
     await save("notte_vault_id", out.vaultId);
   }
   if (opts.persona && !out.personaId) {
-    const persona = notte().Persona({ create_phone_number: true, name: `smol-${userId}` });
-    await persona.start();
+    // A phone number needs a Notte admin grant (403 otherwise): fall back to an email-only persona.
+    let persona = notte().Persona({ create_phone_number: true, name: `smol-${userId}` });
+    try {
+      await persona.start();
+    } catch {
+      persona = notte().Persona({ create_phone_number: false, name: `smol-${userId}` });
+      await persona.start();
+    }
     out.personaId = persona.personaId;
     await save("notte_persona_id", out.personaId);
   }

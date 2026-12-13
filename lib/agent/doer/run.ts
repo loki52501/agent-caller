@@ -6,6 +6,7 @@ import { generateText, hasToolCall, stepCountIs } from "ai";
 import { config } from "../../config";
 import { model } from "../../llm";
 import { notte, stopSession } from "../../notte";
+import { loadIdentity, userVault, type NotteIdentity } from "../../notte-identity";
 import { flushTraces, getCurrentTraceId, initTracing, observe, updateCurrentTrace } from "../../tracing";
 import type { GateDecision, PaymentIntent, Report, RunChore, Step } from "../../trust/contracts";
 import { credentialBroker } from "../../trust/credentials/channel";
@@ -27,17 +28,25 @@ export const runChore: RunChore = async (req, deps) => {
   const attemptSteps: Step[] = [];
   const store = tapSteps(deps.store, attemptSteps);
   const read = (f: string) => readFile(path.join(req.workspaceDir, f), "utf8");
-  const [rules, sites, vaultRaw, lessons] = await Promise.all([read("RULES.md"), read("SITES.md"), read("vault.json"), store.lessonsFor(req.userId)]);
+  // Live runs use the user's own Notte identity; the benchmark keeps vault.json and a fresh browser (DOER_LIVE_IDENTITY=1 turns it on for a script).
+  const live = req.mode === "live" || process.env.DOER_LIVE_IDENTITY === "1";
+  const [rules, sites, vaultRaw, lessons, identity] = await Promise.all([
+    read("RULES.md"), read("SITES.md"), read("vault.json").catch(() => '{"sites":{}}'), store.lessonsFor(req.userId),
+    live ? loadIdentity(req.userId) : Promise.resolve<NotteIdentity>({}),
+  ]);
   const vault = JSON.parse(vaultRaw) as Vault;
 
   return observe({ name: "chore.doer", type: "agent", userId: req.userId, sessionId: req.runId }, async () => {
+    // persist: true so cookies from this run's logins are saved for the next one (docs: persist refreshes the saved login).
     const s = await notte().sessions.start({
       viewport_width: 1280, viewport_height: 800, idle_timeout_minutes: 5, max_duration_minutes: 20, tags: { purpose: "doer" },
+      ...(identity.profileId && process.env.DOER_NO_PROFILE !== "1" ? { profile: { id: identity.profileId, persist: true } } : {}),
+      ...(identity.vaultId ? { vault_id: identity.vaultId } : {}),
     });
     const sessionId = s.session_id;
     updateCurrentTrace({ metadata: { notteSessionId: sessionId, traceId: getCurrentTraceId() } });
     const mask = { ...emptyMask(), selectors: () => credentialBroker().maskSelectors(req.runId) };
-    const ctx: DoerCtx = { req, sessionId, store, elements: new Map(), vault, mask };
+    const ctx: DoerCtx = { req, sessionId, store, elements: new Map(), vault, mask, ...(identity.vaultId ? { userVault: userVault(identity.vaultId) } : {}) };
     const chat = req.mode === "bench" && isBindable(deps.confirmer);
     if (req.mode === "bench" && isBindable(deps.confirmer)) deps.confirmer.bind(chatPoster(ctx), store);
     const gate = (intent: PaymentIntent) =>
