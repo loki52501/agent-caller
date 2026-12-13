@@ -15,5 +15,6 @@ export OPENAI_API_KEY="$(key OPENAI_API_KEY)" ANTHROPIC_API_KEY="$(key ANTHROPIC
 export PYTHONPATH="$REPO" PYTHONUTF8=1 PYTHONIOENCODING=utf-8 PATH="$HOME/.local/bin:$PATH"
 cd "$BENCH_DIR"
 harbor run -p "${TASKS_DIR:-tasks}" -a "$AGENT" -m "${MODEL:-openai/gpt-6.2-astra}" \
-  -y -n "${PARALLEL:-2}" -k "${ATTEMPTS:-1}" -o jobs --job-name "$JOB" --plugin traceroot "$@" 2>&1 | tail -25
+  -y -n "${PARALLEL:-2}" -k "${ATTEMPTS:-1}" -o jobs --job-name "$JOB" --plugin traceroot \
+  --agent-setup-timeout-multiplier "${SETUP_TIMEOUT_X:-4}" "$@" 2>&1 | tail -25
 node "$REPO/bench/summarize.mjs" "$BENCH_DIR/jobs/$JOB" "$REPO/evals/results/$JOB.json"
