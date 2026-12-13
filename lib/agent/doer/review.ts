@@ -11,6 +11,7 @@ const SYSTEM = `You check another agent's work on one chore for a user, before i
 You see the chore, the user's standing rules, the agent's notes, the log of what it really did in the browser, and what it is about to claim.
 Name required steps that are MISSING or numbers that are WRONG. Look for:
 - a step the chore or a rule requires that the log does not show (one action per person or per service when several are needed; a follow-up a rule asks for; acting where the deal happened before escalating);
+- the chore's main action replaced by a weaker one (turning on auto-pay instead of paying the bill that is due now; drafting instead of sending);
 - stopping (needs_user, failed) although the notes and log hold everything needed to go on;
 - arithmetic that does not follow from the notes (shares, remainders, totals with fees against a cap);
 - a claim in the summary that an ACTION happened when the log shows no such action.
