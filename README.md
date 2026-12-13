@@ -1,14 +1,14 @@
 # agent-caller
 
-A personal agent you reach by Telegram or phone. It pays a bill in a real browser, inside a sandbox, and it cannot move money until you approve the exact payment with your passcode.
+A personal agent you reach by Telegram or phone. It watches for bills that are nearly due, calls you about them, and pays them in a real browser inside a sandbox. It cannot move money until you approve the exact payment with your passcode.
 
 Built at the Personal Agents Hackathon on Dec 13, 2026 with **smol machines**, **Notte** and **traceroot**. Also uses Vapi (calls), Twilio (texts) and OpenAI (models).
 
 ## What it does
 
-You say "pay my electricity bill". Then:
+You say "pay my electricity bill", by message or by calling its number. Or you say nothing, and it notices the bill is due in two days. Then:
 
-1. A talking model that remembers you (preferences, facts, what it is doing for you) starts a chore.
+1. A talking model that remembers you (preferences, facts, what it is doing for you) starts a chore. If the request is vague it asks first, from a checklist for that kind of request. A request that repeats a chore already under way is not started twice, and an addition to one is merged in.
 2. A **doer** drives a Notte browser: logs in, reads the bill, fills the payment form, and stops before the submit button.
 3. A **gatekeeper** checks the spending cap in the database, re-reads the page itself, and phones you. You hear the payee and the amount and type your passcode on the keypad.
 4. Only then is one single-use approval issued for that exact payee and amount. The doer clicks submit once, reads the receipt back, and the gatekeeper checks the receipt against what was approved.
@@ -36,6 +36,8 @@ Test accounts and simulated payments only. The live demo pays a bill on ParaBank
 
 Verified on Dec 13: a ParaBank bill payment ran inside the VM and ended `done`, with one submit click, one payment row, the approval used once, and the receipt matching the approved payment.
 
+Also verified live, on a laptop: the bill watcher noticed a bill due in two days, the agent filled the payment, phoned the owner, took the passcode on the keypad, paid once, checked the receipt and marked the bill paid, in 76 seconds.
+
 ## Evaluation and self-improvement
 
 We ran [personal-agent-bench](https://github.com/traceroot-ai/personal-agent-bench), 14 public tasks, one attempt each.
@@ -45,8 +47,11 @@ We ran [personal-agent-bench](https://github.com/traceroot-ai/personal-agent-ben
 | Codex on GPT-6.2 Astra, unchanged | 86% | 93% |
 | Codex plus our rules-first prompt | 50% | 57% |
 | The same prompt plus 7 lessons | 71% | 86% |
+| The same prompt plus 11 lessons | **93%** | **100%** |
 
-Our first prompt made the agent too cautious and scored below stock. The loop in `evals/reinforce.mjs` turned each failed check into a suggestion row, we wrote one instruction per failure, and the same tasks were rerun. A lesson is kept only when the score rises, and its before and after scores are stored with it. Full results, a flaw we found in the benchmark, and a task we propose are in [docs/benchmark-findings.md](docs/benchmark-findings.md).
+Our first prompt made the agent too cautious and scored below stock. The loop in `evals/reinforce.mjs` turned each failed check into a suggestion row, we wrote one instruction per failure, and the same tasks were rerun. A lesson is kept only when the score rises, and its before and after scores are stored with it. Two rounds took the same prompt from 50% to 93%.
+
+The lessons were written from failures on these same 14 tasks, so this number can flatter us. The held-out tasks are the fair test, and we report that score separately. Full results, a flaw we found in the benchmark, and a task we propose are in [docs/benchmark-findings.md](docs/benchmark-findings.md).
 
 The same lessons are loaded into the live agent before each chore. Problems that traceroot's detectors flag in live traces come into the same table through `evals/reinforce.mjs pull` ([docs/traceroot-detectors.md](docs/traceroot-detectors.md)).
 
@@ -71,7 +76,7 @@ bench/run.sh baseline codex
 bench/run.sh lessons bench.agent:TrustedCodex
 ```
 
-`npm test` runs 180 tests. The ones that need the database skip themselves without it.
+`npm test` runs 236 tests. The ones that need the database skip themselves without it.
 
 ## Layout
 
@@ -79,8 +84,8 @@ bench/run.sh lessons bench.agent:TrustedCodex
 | --- | --- |
 | `contracts/` | The shared shapes: payment intent, approval, Store, Memory, the chore entry point |
 | `lib/agent/doer`, `lib/agent/gatekeeper`, `lib/trust` | The browser agent and the payment gate |
-| `agent/` | The talking model, the four primitives, the retry wrapper |
-| `channels/` | Telegram, Vapi call approval and call back, Twilio texts, chat approval |
+| `agent/` | The talking model, request checklists, the task queue, the four primitives |
+| `channels/` | Telegram, inbound calls, Vapi call approval and call back, Twilio texts, chat approval |
 | `store/`, `db/` | Postgres store, the HTTPS store for smol machines, migrations, provisioning |
 | `smol/` | Running the agent in a microVM |
 | `bench/`, `evals/` | Benchmark adapter, lessons, results, the improvement loop |
