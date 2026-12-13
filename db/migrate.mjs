@@ -48,6 +48,8 @@ await admin.query(`
   grant select on identities, sessions, runs, steps, suggestions, payment_intents, approvals, payments to agent_rw;
   grant insert, update on runs, suggestions, payment_intents to agent_rw;
   grant insert on steps, approvals, sessions to agent_rw;
+  grant select, insert, update, delete on memories to agent_rw;
+  grant select, insert on chat_turns to agent_rw;
   grant usage on all sequences in schema public to agent_rw;
   grant execute on function consume_approval(text, text), spent_today_cents(text),
     record_payment(text, text, text, text, text, integer), check_passcode(text, text) to agent_rw;

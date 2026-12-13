@@ -114,3 +114,37 @@ export type ChoreDeps = { store: Store; confirmer: Confirmer };
 
 /** The single entry point. The bench adapter, the demo and the channels all call this. */
 export type RunChore = (req: ChoreRequest, deps: ChoreDeps) => Promise<Report>;
+
+// --- The talking side: the model that speaks with the user, and what it remembers ---
+
+export type MemoryItem = {
+  /** preference: how the user likes things done. fact: something true about the user. task: what the agent is doing for them now. */
+  kind: "preference" | "fact" | "task";
+  key: string;
+  value: string;
+  updatedAt: string;
+};
+
+export type ChatTurn = { role: "user" | "agent"; channel: string; text: string; at: string };
+
+/** Per-user memory that outlives a conversation and a restart. Never holds passcodes, passwords or card numbers. */
+export interface Memory {
+  recall(userId: string): Promise<MemoryItem[]>;
+  /** Saving the same kind and key again replaces the value. */
+  remember(userId: string, item: Omit<MemoryItem, "updatedAt">): Promise<void>;
+  forget(userId: string, kind: MemoryItem["kind"], key: string): Promise<void>;
+  /** The most recent turns, oldest first. */
+  history(userId: string, limit: number): Promise<ChatTurn[]>;
+  appendTurn(userId: string, turn: ChatTurn): Promise<void>;
+}
+
+export type ConverseDeps = {
+  memory: Memory;
+  /** Starts a chore in the background and returns its run id at once. */
+  startChore: (instruction: string) => Promise<{ runId: string }>;
+  /** One line on the user's latest run. */
+  status: () => Promise<string>;
+};
+
+/** The single entry point for a user message on any channel. Returns the reply to send. */
+export type Converse = (msg: { userId: string; channel: string; text: string }, deps: ConverseDeps) => Promise<string>;

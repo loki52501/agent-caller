@@ -4,8 +4,11 @@ import { createHash } from "node:crypto";
 import type {
   Approval,
   ConfirmResult,
+  ChatTurn,
   Confirmer,
   GateDecision,
+  Memory,
+  MemoryItem,
   PaymentIntent,
   Receipt,
   Step,
@@ -75,5 +78,28 @@ export class MemoryStore implements Store {
   }
   async lessonsFor(userId: string) {
     return this.lessons.get(userId) ?? [];
+  }
+}
+
+export class MemoryMemory implements Memory {
+  items = new Map<string, MemoryItem[]>();
+  turns = new Map<string, ChatTurn[]>();
+  now: () => Date = () => new Date();
+
+  async recall(userId: string) {
+    return [...(this.items.get(userId) ?? [])];
+  }
+  async remember(userId: string, item: Omit<MemoryItem, "updatedAt">) {
+    const rest = (this.items.get(userId) ?? []).filter((i) => !(i.kind === item.kind && i.key === item.key));
+    this.items.set(userId, [...rest, { ...item, updatedAt: this.now().toISOString() }]);
+  }
+  async forget(userId: string, kind: MemoryItem["kind"], key: string) {
+    this.items.set(userId, (this.items.get(userId) ?? []).filter((i) => !(i.kind === kind && i.key === key)));
+  }
+  async history(userId: string, limit: number) {
+    return (this.turns.get(userId) ?? []).slice(-limit);
+  }
+  async appendTurn(userId: string, turn: ChatTurn) {
+    this.turns.set(userId, [...(this.turns.get(userId) ?? []), turn]);
   }
 }
