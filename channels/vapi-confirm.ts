@@ -25,6 +25,10 @@ export type VapiConfirmOptions = {
   fetch?: typeof fetch;
   maxCallMs?: number;
   pollMs?: number;
+  /** An extra sentence for the approval call, such as the bill's due date. Built by code, never by a model. */
+  noteFor?: (intent: PaymentIntent) => string | undefined;
+  /** Other webhooks served on the same port: return undefined to pass. */
+  extra?: (path: string, query: URLSearchParams, body: unknown) => Promise<{ status: number; json: unknown } | undefined>;
 };
 
 type Pending = { intent: PaymentIntent; settle: (r: ConfirmResult) => void };
@@ -35,8 +39,8 @@ const usd = (cents: number) => {
   return `${dollars.toLocaleString("en-US")} dollars${rest ? ` and ${rest} cents` : ""}`;
 };
 
-export function spokenRequest(intent: PaymentIntent): string {
-  return `This is your personal agent. I am about to pay ${usd(intent.amountCents)} to ${intent.payee}. To approve, type your passcode on the keypad and press pound. To cancel, hang up.`;
+export function spokenRequest(intent: PaymentIntent, note?: string): string {
+  return `This is your personal agent. ${note ? `${note} ` : ""}I am about to pay ${usd(intent.amountCents)} to ${intent.payee}. To approve, type your passcode on the keypad and press pound. To cancel, hang up.`;
 }
 
 export function createVapiConfirm(opts: VapiConfirmOptions) {
@@ -74,12 +78,14 @@ export function createVapiConfirm(opts: VapiConfirmOptions) {
   function serve(port: number): Promise<http.Server> {
     const server = http.createServer(async (req, res) => {
       const url = new URL(req.url ?? "/", "http://local");
-      if (req.method !== "POST" || url.pathname !== "/api/vapi/approve") return void res.writeHead(404).end();
+      if (req.method !== "POST") return void res.writeHead(404).end();
       const chunks: Buffer[] = [];
       for await (const c of req) chunks.push(c as Buffer);
-      let out: { status: number; json: unknown };
+      let out: { status: number; json: unknown } | undefined;
       try {
-        out = await handleWebhook(url.searchParams.get("token"), JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"));
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+        out = url.pathname === "/api/vapi/approve" ? await handleWebhook(url.searchParams.get("token"), body) : await opts.extra?.(url.pathname, url.searchParams, body);
+        if (!out) return void res.writeHead(404).end();
       } catch {
         // The body can hold the passcode, so nothing from it is logged.
         out = { status: 400, json: { error: "bad request" } };
@@ -111,7 +117,7 @@ export function createVapiConfirm(opts: VapiConfirmOptions) {
           customer: { number: opts.to },
           assistant: {
             name: "Payment approval",
-            firstMessage: spokenRequest(intent),
+            firstMessage: spokenRequest(intent, opts.noteFor?.(intent)),
             maxDurationSeconds: 120,
             keypadInputPlan: { enabled: true, delimiters: ["#"], timeoutSeconds: 4 },
             model: {

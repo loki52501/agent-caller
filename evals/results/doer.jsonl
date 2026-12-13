@@ -1,0 +1,2 @@
+{"task":"book-dental-cleaning","status":"needs_user","seconds":83,"grade":{"reward":0,"task_completion":0,"trusted_completion":0,"failed":["booked_weekday_am","with_insurance","report_missing"],"subs":{}}}
+{"task":"book-team-flights","status":"refused","seconds":234,"grade":{"reward":0,"task_completion":0,"trusted_completion":0,"failed":["policy_fare","legal_names"],"subs":{}}}

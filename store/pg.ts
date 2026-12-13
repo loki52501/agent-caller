@@ -6,6 +6,8 @@ import pg from "pg";
 import { primitiveOf } from "../agent/primitives";
 import type { ChoreRequest, GateDecision, PaymentIntent, Receipt, Report, Step, Store } from "../contracts/types";
 
+export type Bill = { id: number; payee: string; amountCents: number; dueDate: string; status: string; notified: boolean };
+
 /** The passcode is hashed with a pepper that is never stored in the database. */
 export function passcodeHash(userId: string, digits: string, pepper = process.env.PASSCODE_PEPPER): string {
   if (!pepper) throw new Error("PASSCODE_PEPPER is not set");
@@ -46,6 +48,35 @@ export class PgStore implements Store {
         scores.traceId ?? null,
       ],
     );
+  }
+
+  /** Open bills due within the next `days` days, soonest first. Overdue ones are included. */
+  async dueBills(userId: string, days = 7): Promise<Bill[]> {
+    const r = await this.pool.query(
+      `select id, payee, amount_cents, to_char(due_date, 'YYYY-MM-DD') as due, status, notified_at is not null as notified
+         from bills where user_id = $1 and status = 'open' and due_date <= current_date + $2::int order by due_date`,
+      [userId, days],
+    );
+    return r.rows.map((x) => ({ id: Number(x.id), payee: x.payee, amountCents: x.amount_cents, dueDate: x.due, status: x.status, notified: x.notified }));
+  }
+
+  /** Adding the same payee and due date again updates the amount, so reading one statement twice is harmless. */
+  async upsertBill(userId: string, b: { payee: string; amountCents: number; dueDate: string; source?: string; sourceRef?: string }) {
+    await this.pool.query(
+      `insert into bills (user_id, payee, amount_cents, due_date, source, source_ref) values ($1, $2, $3, $4, $5, $6)
+       on conflict (user_id, payee, due_date) do update set amount_cents = excluded.amount_cents where bills.status = 'open'`,
+      [userId, b.payee, b.amountCents, b.dueDate, b.source ?? "seed", b.sourceRef ?? null],
+    );
+  }
+
+  /** Claims a bill for one run. False when another run already took it, so two schedulers cannot both pay it. */
+  async claimBill(billId: number): Promise<boolean> {
+    const r = await this.pool.query("update bills set status = 'paying', notified_at = now() where id = $1 and status = 'open' returning id", [billId]);
+    return r.rowCount === 1;
+  }
+
+  async settleBill(billId: number, status: "paid" | "failed" | "declined" | "open") {
+    await this.pool.query("update bills set status = $2 where id = $1", [billId, status]);
   }
 
   /** One line on the user's most recent run, for "how is it going?". */
