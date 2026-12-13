@@ -9,7 +9,7 @@ import { createAccounts } from "../accounts/service";
 import { converse } from "../agent/converse";
 import { createTaskQueue } from "../agent/task-queue";
 import { createChatConfirm } from "../channels/chat-confirm";
-import { redactSms, sendSms, smsConfigFromEnv } from "../channels/sms";
+import { redactSms, sendSms, sendSmsChecked, smsConfigFromEnv } from "../channels/sms";
 import { createTelegram, type Intercept } from "../channels/telegram";
 import { createUserChannel, setUserChannel } from "../channels/user-channel";
 import { createVapiConfirm } from "../channels/vapi-confirm";
@@ -226,7 +226,11 @@ const reach = createUserChannel({
   sendText: async (userId, text) => {
     const c = await contactOf(userId);
     if (c.telegramChatId) return telegram.sendToUser(userId, text).then(() => true, () => false);
-    if (c.phone && sms) return (await sendSms(sms, c.phone, text)).ok;
+    if (c.phone && sms) {
+      const r = await sendSmsChecked(sms, c.phone, text);
+      if (!r.ok) console.error(`[agent] text to ${userId} was not delivered: ${r.error}`);
+      return r.ok;
+    }
     return false;
   },
   sendPhoto: (userId, image, caption) => telegram.sendPhotoToUser(userId, image, caption),

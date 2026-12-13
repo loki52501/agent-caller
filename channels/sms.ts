@@ -16,6 +16,22 @@ export async function sendSms(cfg: SmsConfig, to: string, text: string): Promise
   return res.ok ? { ok: true, sid: body.sid } : { ok: false, error: `${body.code ?? res.status} ${body.message ?? ""}`.trim() };
 }
 
+/**
+ * Sends a text and waits a few seconds to see whether the carrier took it. Twilio accepts a message first and
+ * reports a block later (30034: a US number not registered for business texting), so "accepted" is not "delivered".
+ */
+export async function sendSmsChecked(cfg: SmsConfig, to: string, text: string, waitMs = 4000): Promise<{ ok: boolean; sid?: string; error?: string }> {
+  const sent = await sendSms(cfg, to, text);
+  if (!sent.ok || !sent.sid) return sent;
+  await new Promise((r) => setTimeout(r, waitMs));
+  const res = await (cfg.fetch ?? fetch)(`https://api.twilio.com/2010-04-01/Accounts/${cfg.accountSid}/Messages/${sent.sid}.json`, {
+    headers: { authorization: `Basic ${Buffer.from(`${cfg.accountSid}:${cfg.authToken}`).toString("base64")}` },
+  }).catch(() => undefined);
+  const m = (await res?.json().catch(() => ({}))) as { status?: string; error_code?: number | null } | undefined;
+  if (m?.status === "undelivered" || m?.status === "failed") return { ok: false, sid: sent.sid, error: `${m.status} ${m.error_code ?? ""}`.trim() };
+  return sent;
+}
+
 /** Blanks the body of a stored message, so a login reply does not sit in Twilio's logs. Best effort. */
 export async function redactSms(cfg: SmsConfig, messageSid: string): Promise<boolean> {
   if (!/^(SM|MM)[0-9a-f]{32}$/i.test(messageSid)) return false;
