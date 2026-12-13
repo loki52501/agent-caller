@@ -40,7 +40,7 @@ function setup(mode: "live" | "bench" = "live") {
   };
   const tools = buildDoerTools(ctx, async () => { throw new Error("no gate"); });
   const call = (name: "click" | "ask_to_commit", input: object) =>
-    (tools[name]!.execute as (i: object, o: object) => Promise<Record<string, unknown>>)(input, { toolCallId: "t", messages: [] });
+    (tools[name]!.execute as unknown as (i: object, o: object) => Promise<Record<string, unknown>>)(input, { toolCallId: "t", messages: [] });
   return { ctx, store, call, tools };
 }
 const ASK = { target: "B1", what: "Register for the spring meetup" };
