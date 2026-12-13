@@ -14,8 +14,14 @@ const MONEY_OR_IRREVERSIBLE = /pay|send|transfer|cancel|unsubscri|terminat|dispu
  */
 function confirmsWithoutMoney(label: string, page: PageRead): boolean {
   if (!/\b(confirm|submit|book|reserve|register|rsvp|sign ?up|enrol+)\b/i.test(label) || MONEY_OR_IRREVERSIBLE.test(label)) return false;
-  return !page.amount?.trim() && !MONEY_SHOWN.test(page.text);
+  return !showsMoney(page);
 }
+
+const showsMoney = (page: PageRead): boolean => !!page.amount?.trim() || MONEY_SHOWN.test(page.text);
+const MONEY_LABEL = /pay|purchas|buy|checkout|order|transfer|wire|withdraw|deposit|charge|refund|add to cart/i;
+
+/** The one-tap path (live mode) is for commits that move no money: no price or amount on the page, no money word in the label. */
+export const movesNoMoney = (label: string, page: PageRead): boolean => !MONEY_LABEL.test(label) && !showsMoney(page);
 
 const EXTRA_COMMIT = /\b(register|sign ?up|book|reserve|rsvp|subscribe|enrol+|apply|get tickets?|add to cart|place order)\b/i;
 

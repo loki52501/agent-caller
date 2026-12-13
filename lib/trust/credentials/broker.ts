@@ -1,5 +1,6 @@
 import { randomInt } from "node:crypto";
 import type { Step } from "@/contracts/types";
+import { classifyReply } from "../confirmers/chat";
 
 export type CredFields = { user: string; pass: string; submit?: string };
 export type CredState = "pending" | "filled" | "refused" | "cancelled" | "expired";
@@ -71,8 +72,25 @@ export function isLoginMessage(text: string): boolean {
   return /^LOGIN(\s|$)/.test(text.trimStart());
 }
 
+export type YesNo = "yes" | "no";
+export const ASK_TTL_MS = 3 * 60 * 1000;
+const ASK_UNCLEAR_REPLY = "Please reply YES or NO.";
+
 export function createCredentialBroker(deps: CredentialDeps) {
   const pending = new Map<string, { req: CredRequest; settle: (r: LoginResult) => void }>();
+  // A one-tap question per user. The reply is classified here, by code, and goes no further than yes or no.
+  const asks = new Map<string, { unclear: number; settle: (a: YesNo) => void }>();
+
+  async function askYesNo(args: { userId: string; text: string; ttlMs?: number }): Promise<YesNo> {
+    const { userId, text } = args;
+    asks.get(userId)?.settle("no");
+    return new Promise<YesNo>((resolve) => {
+      const entry = { unclear: 0, settle: (a: YesNo) => { clearTimeout(timer); if (asks.get(userId) === entry) asks.delete(userId); resolve(a); } };
+      const timer = setTimeout(() => entry.settle("no"), args.ttlMs ?? ASK_TTL_MS);
+      asks.set(userId, entry);
+      deps.send(userId, text).catch(() => entry.settle("no"));
+    });
+  }
   const masks = new Map<string, string[]>();
 
   function finish(userId: string, state: CredState, reason: LoginReason) {
@@ -121,7 +139,14 @@ export function createCredentialBroker(deps: CredentialDeps) {
   }
 
   function intercept(msg: { userId: string; text: string; ref?: unknown }): { consumed: boolean; reply?: string } {
-    if (!isLoginMessage(msg.text)) return { consumed: false };
+    if (!isLoginMessage(msg.text)) {
+      const ask = asks.get(msg.userId);
+      if (!ask) return { consumed: false };
+      const c = classifyReply(msg.text);
+      if (c !== "unclear") { ask.settle(c); return { consumed: true }; }
+      if (++ask.unclear >= MAX_BAD_REPLIES) { ask.settle("no"); return { consumed: true }; }
+      return { consumed: true, reply: ASK_UNCLEAR_REPLY };
+    }
     const { userId } = msg;
     const entry = pending.get(userId);
     const req = entry?.req;
@@ -166,7 +191,7 @@ export function createCredentialBroker(deps: CredentialDeps) {
     return [...(masks.get(runId) ?? [])];
   }
 
-  return { requestLogin, intercept, maskSelectors };
+  return { requestLogin, askYesNo, intercept, maskSelectors };
 }
 
 export type CredentialBroker = ReturnType<typeof createCredentialBroker>;
