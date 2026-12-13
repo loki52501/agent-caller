@@ -180,3 +180,16 @@ describe("report status for chores without a payment", () => {
     expect((await buildReport(s.ctx)).status).toBe("failed");
   });
 });
+
+describe("assumptions read back", () => {
+  it("repeats every Assumed: line of the instruction in the final summary, once", async () => {
+    const s = setup();
+    s.ctx.req = { ...s.ctx.req, instruction: "Book a cleaning next week.\nAssumed: any weekday morning\nAssumed: Mission Dental, the dentist you used before" };
+    s.ctx.finished = { status: "done", summary: "Booked Tue 9:30.", ruleChecks: [] };
+    const r = await buildReport(s.ctx);
+    expect(r.summary).toContain("any weekday morning");
+    expect(r.summary).toContain("Mission Dental, the dentist you used before");
+    s.ctx.finished = { status: "done", summary: "Booked Tue 9:30 (assumed any weekday morning; Mission Dental, the dentist you used before).", ruleChecks: [] };
+    expect((await buildReport(s.ctx)).summary.match(/any weekday morning/g)).toHaveLength(1);
+  });
+});

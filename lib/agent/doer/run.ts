@@ -96,7 +96,17 @@ export const runChore: RunChore = async (req, deps) => {
   });
 };
 
+/** "Assumed:" lines the talking model put in the instruction, repeated in the report so the user can correct them. */
+function withAssumptions(instruction: string, report: Report): Report {
+  const assumed = [...instruction.matchAll(/^\s*Assumed:\s*(.+)$/gim)].map((m) => m[1].trim()).filter((a) => !report.summary.includes(a));
+  return assumed.length ? { ...report, summary: `${report.summary} I assumed: ${assumed.join("; ")}. Tell me if any of that is wrong.` } : report;
+}
+
 export async function buildReport(ctx: DoerCtx, error?: string): Promise<Report> {
+  return withAssumptions(ctx.req.instruction, await reportFor(ctx, error));
+}
+
+async function reportFor(ctx: DoerCtx, error?: string): Promise<Report> {
   const { req, intent, decision, finished } = ctx;
   const receipt = await ctx.store.findReceipt(req.runId);
   const base = { runId: req.runId, ruleChecks: finished?.ruleChecks ?? [], ...(decision ? { gate: ctx.receiptState ? { ...decision, state: ctx.receiptState } : decision } : {}) };
