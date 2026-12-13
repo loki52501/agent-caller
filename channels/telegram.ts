@@ -33,6 +33,34 @@ export type TelegramDeps = {
 
 type Update = { update_id: number; message?: { message_id: number; date: number; text?: string; chat: { id: number } } };
 
+/**
+ * Model replies come in loose Markdown. Telegram shows that as raw stars and hashes, so turn the common parts into
+ * the small HTML set Telegram accepts: bold, italic, code, links, bullets. Everything else is escaped.
+ */
+export function toTelegramHtml(text: string): string {
+  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const inline = (s: string) =>
+    esc(s)
+      .replace(/`([^`\n]+)`/g, "<code>$1</code>")
+      .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label: string, url: string) => `<a href="${url.replace(/"/g, "%22")}">${label}</a>`)
+      .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
+      .replace(/(^|[\s(])__([^_\n]+)__(?=[\s).,!?]|$)/g, "$1<b>$2</b>")
+      .replace(/(^|[\s(])\*([^*\s][^*\n]*)\*(?=[\s).,!?:;]|$)/g, "$1<i>$2</i>");
+  return text
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => {
+      const h = /^\s{0,3}#{1,6}\s+(.*)$/.exec(line);
+      if (h) return `<b>${inline(h[1].replace(/\*\*/g, ""))}</b>`;
+      const b = /^(\s*)[-*]\s+(.*)$/.exec(line);
+      if (b) return `${b[1]}• ${inline(b[2])}`;
+      return inline(line);
+    })
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 export function createTelegram(deps: TelegramDeps) {
   const http = deps.fetch ?? fetch;
   const api = async (method: string, body: Record<string, unknown>) => {
@@ -47,7 +75,12 @@ export function createTelegram(deps: TelegramDeps) {
   };
 
   const send = async (chatId: number, text: string) => {
-    await api("sendMessage", { chat_id: chatId, text });
+    // Formatted first; if Telegram refuses the markup, the same words go as plain text, so a message is never lost.
+    try {
+      await api("sendMessage", { chat_id: chatId, text: toTelegramHtml(text), parse_mode: "HTML", link_preview_options: { is_disabled: true } });
+    } catch {
+      await api("sendMessage", { chat_id: chatId, text });
+    }
   };
   const deleteMessage = async (ref: MessageRef) => {
     // Best effort: Telegram refuses for old messages or missing rights, and the reply already asks the user to delete it.

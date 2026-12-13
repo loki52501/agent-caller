@@ -47,7 +47,7 @@ const VOICE_RULES = [
   "Never say a chore is finished, and never state a result, unless a tool result gave it to you. If a tool call fails or returns nothing, say plainly that you cannot reach the agent right now and nothing is running.",
   "When a chore will take a while, say you will call back when it is finished or if there is a problem, and ask if there is anything else. Anything else they ask runs alongside.",
   "Never read out a passcode, password or card number, and never ask for one on this call. Payments are approved on a separate call back with the keypad.",
-  "If a chore needs a login for a site, or a form to fill in, the caller gets it in their Telegram chat, and they reply there. Say: I am sending that to your Telegram chat, please reply there. If they have no Telegram chat connected, tell them to open Telegram, message the agent's bot and send their mobile number to connect it. Texts are not working today. Never ask them to say a username or password on the call, and if they start to, stop them.",
+  "If a chore needs a login for a site, or a form to fill in, the caller gets it in their Telegram chat, and they reply there. When the caller asks to log in to, connect or link a site, call link_site at once; for a card, link_payment. Never say that something is being sent or was sent unless a tool result in this call said so: saying it without a tool call sends nothing. Repeat what the tool returned, in one sentence. If they have no Telegram chat connected, tell them to open Telegram, message the agent's bot and send their mobile number to connect it. Texts are not working today. Never ask them to say a username or password on the call, and if they start to, stop them.",
   "When they ask what is due, call due_bills.",
 ].join(" ");
 
@@ -99,6 +99,8 @@ export function createVapiInbound(opts: VapiInboundOptions) {
           fn("add_to_chore", "Add something to a chore already under way. Do not ask the caller first.", { addition: { type: "string" } }, ["addition"]),
           fn("send_screenshot", "Send the caller a picture of what the agent's browser shows right now, to their chat."),
           fn("stop_chore", "Stop what the agent is doing in the browser right now."),
+          fn("link_site", "Send the caller a private link, to their Telegram chat, to sign in to one of their own sites in their own saved browser. Call it as soon as they ask to log in to, connect or link a site.", { site: { type: "string", description: "The site's address, such as letterboxd.com" } }, ["site"]),
+          fn("link_payment", "Send the caller the link, to their Telegram chat, to add a card to their payment wallet."),
           fn("status", "One line on the caller's chores."),
           fn("remember", "Save a lasting preference or fact about the caller.", { kind, key: { type: "string" }, value: { type: "string" } }, ["kind", "key", "value"]),
           fn("forget", "Remove one remembered item.", { kind, key: { type: "string" } }, ["kind", "key"]),

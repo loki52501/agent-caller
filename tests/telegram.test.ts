@@ -80,3 +80,15 @@ describe("telegram channel", () => {
     expect(second.seen.map((m) => m.text)).toEqual(["status"]);
   });
 });
+
+import { toTelegramHtml } from "../channels/telegram";
+describe("telegram formatting", () => {
+  it("turns loose markdown into Telegram's HTML and escapes the rest", () => {
+    expect(toTelegramHtml("## Movies\n- **Dune** at 7 <tonight>\n* [AMC](https://amc.example/a?b=1&c=2)\n\n\n\nUse `LOGIN 1234`")).toBe(
+      '<b>Movies</b>\n• <b>Dune</b> at 7 &lt;tonight&gt;\n• <a href="https://amc.example/a?b=1&amp;c=2">AMC</a>\n\nUse <code>LOGIN 1234</code>',
+    );
+  });
+  it("leaves plain text and stray stars alone", () => {
+    expect(toTelegramHtml("Paid $42.50 to Bay Power & Light. 2 * 3 = 6")).toBe("Paid $42.50 to Bay Power &amp; Light. 2 * 3 = 6");
+  });
+});
