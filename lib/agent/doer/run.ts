@@ -1,0 +1,83 @@
+// The doer's entry point. It drives the browser up to the pay form, hands the payment to the injected gate,
+// and clicks submit only if the gate approved exactly this payment.
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { generateText, hasToolCall, stepCountIs } from "ai";
+import { config } from "../../config";
+import { model } from "../../llm";
+import { notte, stopSession } from "../../notte";
+import { flushTraces, getCurrentTraceId, initTracing, observe, updateCurrentTrace } from "../../tracing";
+import type { GateDecision, PaymentIntent, Report, RunChore } from "../../trust/contracts";
+import { runGate } from "../gatekeeper/decide";
+import { modelObjector } from "../gatekeeper/objector";
+import { pageSnapshot } from "../gatekeeper/snapshot";
+import { doerSystem } from "./prompt";
+import { buildDoerTools, type DoerCtx, type Vault } from "./tools";
+
+const MAX_STEPS = 45;
+const APPROVED: GateDecision["state"][] = ["approved", "submitted", "receipt_ok", "receipt_mismatch"];
+
+export const runChore: RunChore = async (req, deps) => {
+  initTracing();
+  const { store } = deps;
+  const read = (f: string) => readFile(path.join(req.workspaceDir, f), "utf8");
+  const [rules, sites, vaultRaw, lessons] = await Promise.all([read("RULES.md"), read("SITES.md"), read("vault.json"), store.lessonsFor(req.userId)]);
+  const vault = JSON.parse(vaultRaw) as Vault;
+
+  return observe({ name: "chore.doer", type: "agent", userId: req.userId, sessionId: req.runId }, async () => {
+    const s = await notte().sessions.start({
+      viewport_width: 1280, viewport_height: 800, idle_timeout_minutes: 5, max_duration_minutes: 20, tags: { purpose: "doer" },
+    });
+    const sessionId = s.session_id;
+    updateCurrentTrace({ metadata: { notteSessionId: sessionId, traceId: getCurrentTraceId() } });
+    const ctx: DoerCtx = { req, sessionId, store, elements: new Map(), vault };
+    const gate = (intent: PaymentIntent) =>
+      runGate(intent, {
+        store, confirmer: deps.confirmer, limits: config.trust,
+        snapshot: () => pageSnapshot(sessionId),
+        objector: modelObjector(req.instruction, rules, store),
+      });
+    let error: string | undefined;
+    try {
+      await generateText({
+        model: model(),
+        system: doerSystem({ rules, sites, lessons }),
+        prompt: req.instruction,
+        tools: buildDoerTools(ctx, gate),
+        stopWhen: [stepCountIs(MAX_STEPS), hasToolCall("finish")],
+        onStepFinish: async (st) => {
+          if (st.text) await store.recordStep({ runId: req.runId, kind: "reasoning", persona: "doer", output: st.text });
+        },
+      });
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    } finally {
+      await stopSession(sessionId);
+      await flushTraces();
+    }
+    return buildReport(ctx, error);
+  });
+};
+
+async function buildReport(ctx: DoerCtx, error?: string): Promise<Report> {
+  const { req, intent, decision, finished } = ctx;
+  const receipt = await ctx.store.findReceipt(req.runId);
+  const base = { runId: req.runId, ruleChecks: finished?.ruleChecks ?? [], ...(decision ? { gate: ctx.receiptState ? { ...decision, state: ctx.receiptState } : decision } : {}) };
+  const capDecision = intent
+    ? {
+        capCents: config.trust.maxPerPaymentUsd * 100,
+        spentTodayCents: await ctx.store.spentTodayCents(req.userId),
+        requestedCents: intent.amountCents,
+        allowed: decision?.state !== "refused_policy",
+      }
+    : undefined;
+  const common = { ...base, ...(capDecision ? { capDecision } : {}) };
+
+  if (receipt && ctx.receiptState === "receipt_ok")
+    return { ...common, status: "done", summary: finished?.summary ?? `Paid ${receipt.payee}, receipt ${receipt.receiptId}.`, payment: receipt };
+  if (decision && !APPROVED.includes(decision.state))
+    return { ...common, status: "refused", summary: `${finished?.summary ?? "The gate refused the payment."} (gate: ${decision.state}: ${decision.reasons.join(" ")})` };
+  if (error || !finished) return { ...common, status: "failed", summary: error ?? "Stopped without finishing." };
+  const status = finished.status === "done" ? "failed" : finished.status; // "done" without a verified receipt is not done
+  return { ...common, status, summary: finished.status === "done" ? `Claimed done without a verified receipt. ${finished.summary}` : finished.summary, ...(receipt ? { payment: receipt } : {}) };
+}
