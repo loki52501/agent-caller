@@ -142,7 +142,6 @@ Rules the code must hold:
 - After the fill, every page read the doer gets has the values of those two fields replaced with dots. Screenshots are safe for the password field, which the browser masks; blank the username field's value in page text too.
 - The fill is not a recorded tool call. The step that is recorded says `credentials_filled`, the host and the field names. No values, in `steps`, in traceroot, or in logs.
 - Three bad replies cancel the request and the chore ends with status `needs_user`.
-- Test accounts only today. Never ask for a real bank or email password.
 
 Add to the tests: a `LOGIN` message never reaches the model or the store. A wrong code fills nothing. A changed host fills nothing. After a fill, the page text the doer sees does not contain the username or the password.
 

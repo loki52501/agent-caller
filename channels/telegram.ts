@@ -7,7 +7,7 @@ import { dirname } from "node:path";
 
 export type Inbound = { channel: "telegram"; userId: string; text: string; receivedAt: string; ref: MessageRef };
 export type MessageRef = { chatId: number; messageId: number };
-export type Intercept = (m: { userId: string; text: string; ref: MessageRef }) => Promise<{ consumed: boolean; reply?: string }>;
+export type Intercept = (m: { userId: string; text: string; ref?: MessageRef | { smsSid: string } }) => Promise<{ consumed: boolean; reply?: string }>;
 
 export type TelegramDeps = {
   token: string;
@@ -134,7 +134,8 @@ export function createTelegram(deps: TelegramDeps) {
     const form = new FormData();
     form.set("chat_id", String(chatId));
     if (caption) form.set("caption", caption.slice(0, 1000));
-    form.set("photo", new Blob([image as BlobPart], { type: "image/png" }), "screenshot.png");
+    const jpeg = image[0] === 0xff && image[1] === 0xd8;
+    form.set("photo", new Blob([image as BlobPart], { type: jpeg ? "image/jpeg" : "image/png" }), jpeg ? "screenshot.jpg" : "screenshot.png");
     const res = await http(`https://api.telegram.org/bot${deps.token}/sendPhoto`, { method: "POST", body: form });
     return res.ok;
   };

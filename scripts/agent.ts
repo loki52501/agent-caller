@@ -9,7 +9,7 @@ import { createAccounts } from "../accounts/service";
 import { converse } from "../agent/converse";
 import { createTaskQueue } from "../agent/task-queue";
 import { createChatConfirm } from "../channels/chat-confirm";
-import { sendSms, smsConfigFromEnv } from "../channels/sms";
+import { redactSms, sendSms, smsConfigFromEnv } from "../channels/sms";
 import { createTelegram, type Intercept } from "../channels/telegram";
 import { createUserChannel, setUserChannel } from "../channels/user-channel";
 import { createVapiConfirm } from "../channels/vapi-confirm";
@@ -18,6 +18,7 @@ import { createVapiSignup } from "../channels/vapi-signup";
 import { createSmsInbound } from "../channels/sms-inbound";
 import type { Confirmer, ConverseDeps, PaymentIntent } from "../contracts/types";
 import { runChore } from "../lib/agent/doer/run";
+import { stopSession } from "../lib/notte";
 import { serveVoiceWebhooks } from "../lib/channels/voice/server";
 import { VoiceConfirmer } from "../lib/trust/confirmers/voice";
 import { openStore } from "../store/http";
@@ -161,7 +162,14 @@ if (process.env.CONFIRMER === "vapi") {
         userForNumber: userForPhone,
         hasInvite: async (n) => signup!.openSignup || (await accounts.hasInviteFor(n).catch(() => false)),
         startSignup: (n) => signup!.startFor(n),
-        intercept: (m) => reach.intercept(m),
+        // Every intercept, the same ones Telegram uses: a LOGIN reply, a form reply, an approval.
+        intercept: async (m) => {
+          for (const i of intercepts) {
+            const r = await i(m as Parameters<Intercept>[0]);
+            if (r.consumed) return r;
+          }
+          return { consumed: false };
+        },
         converse: (userId, text) => converse({ userId, channel: "sms", text }, depsFor(userId)),
         send: async (to, text) => void (await sendSms(sms, to, text)),
       })
@@ -228,7 +236,18 @@ intercepts.push(reach.intercept);
 try {
   const path = "../lib/trust/credentials/channel";
   const mod = await import(path);
-  mod.setCredentialChannel({ send: (u: string, text: string) => telegram.sendToUser(u, text), deleteMessage: telegram.deleteMessage });
+  // A login request goes wherever the user can read it: their Telegram chat, or a text to their phone.
+  // The reply comes back on the same channel, is read by code, and is then deleted or blanked.
+  mod.setCredentialChannel({
+    send: async (u: string, text: string) => {
+      if (!(await reach.channel.send(u, text))) throw new Error("no chat channel");
+    },
+    deleteMessage: async (ref: unknown) => {
+      const r = ref as { chatId?: number; messageId?: number; smsSid?: string } | undefined;
+      if (r?.smsSid && sms) await redactSms(sms, r.smsSid);
+      else if (r?.chatId !== undefined && r.messageId !== undefined) await telegram.deleteMessage({ chatId: r.chatId, messageId: r.messageId });
+    },
+  });
   intercepts.unshift((m) => mod.credentialBroker().intercept(m));
   console.log("[agent] login handler attached");
 } catch {
@@ -266,7 +285,8 @@ function makeQueue(userId: string) {
       try {
         const req = { runId, userId, instruction, workspaceDir: workspaceFor(instruction, Boolean(bill)), mode: "live" as const };
         await store.startRun(req, { channel: "agent" });
-        const report = await runChore(req, { store, confirmer });
+        const report = await runChore(req, { store: watching(userId, runId), confirmer });
+        browsers.delete(runId);
         await store.finishRun(report);
         // A refusal by the user closes the bill. A failure leaves it for a person to look at.
         // "Done" with no payment means the doer found it already paid.
@@ -280,12 +300,59 @@ function makeQueue(userId: string) {
           "There was a problem and I stopped.";
         await tellResult(userId, `${lead} ${report.summary.slice(0, 500)}${paid}`);
       } catch (e) {
+        browsers.delete(runId);
         console.error(`[agent] run ${runId} crashed: ${(e as Error).message}`);
         if (bill && billStore) await billStore.settleBill(bill.id, "failed").catch(() => {});
         await tellResult(userId, "There was a problem and the chore stopped. Nothing further was done.");
       }
     },
   });
+}
+
+// The browser of each chore that is running now, so the user can watch it, get a picture of it, or stop it.
+const browsers = new Map<string, { userId: string; sessionId: string; liveUrl: string }>();
+const browsersOf = (userId: string) => [...browsers.values()].filter((b) => b.userId === userId);
+
+/** The store a chore gets: the real one, plus a note of where its browser is, and a link for the user to watch it. */
+function watching(userId: string, runId: string) {
+  return new Proxy(store, {
+    get(target, prop, receiver) {
+      if (prop === "setViewer") {
+        return async (id: string, urls: { liveUrl?: string; replayUrl?: string }) => {
+          await (target as { setViewer?: (i: string, u: typeof urls) => Promise<void> }).setViewer?.(id, urls);
+          const sessionId = /sessions\/([0-9a-f-]{36})/.exec(urls.liveUrl ?? "")?.[1];
+          if (!urls.liveUrl || !sessionId) return;
+          browsers.set(runId, { userId, sessionId, liveUrl: urls.liveUrl });
+          await say(userId, `I have opened a browser for this. Watch it live, view only: ${urls.liveUrl}`);
+        };
+      }
+      const v = Reflect.get(target, prop, receiver);
+      return typeof v === "function" ? v.bind(target) : v;
+    },
+  }) as typeof store;
+}
+
+/** A picture of the user's running browser, sent to their chat. */
+async function screenshot(userId: string): Promise<string> {
+  const open = browsersOf(userId);
+  if (open.length === 0) return "No browser is open for you right now. Ask me to do something and I will send a picture while it runs.";
+  let sent = 0;
+  for (const b of open) {
+    const res = await fetch(`https://api.notte.cc/sessions/${b.sessionId}/page/screenshot`, { method: "POST", headers: { Authorization: `Bearer ${env("NOTTE_API_KEY")}` } }).catch(() => undefined);
+    if (!res?.ok) continue;
+    const r = await reach.channel.sendImage(userId, new Uint8Array(await res.arrayBuffer()), "Your agent's browser right now.");
+    if (r.sent) sent += 1;
+    else return "I took the picture, but I can only send pictures to Telegram, and your Telegram is not connected yet.";
+  }
+  return sent ? "Sent to your Telegram." : "I could not take the picture just now. The browser may have just closed.";
+}
+
+/** Stops the user's running chores by closing their browsers. The chore then ends and reports that it was stopped. */
+async function stopChore(userId: string): Promise<string> {
+  const open = browsersOf(userId);
+  if (open.length === 0) return "Nothing is running in a browser right now.";
+  for (const b of open) await stopSession(b.sessionId).catch(() => {});
+  return `Stopped ${open.length === 1 ? "it" : `${open.length} chores`}. Nothing further will be done.`;
 }
 
 /** Starts a chore, queues it, or refuses a repeat. The error text is written for the talking model to act on. */
@@ -322,6 +389,8 @@ function depsFor(userId: string): ConverseDeps {
     memory,
     startChore: (instruction, opts) => startChore(userId, instruction, opts),
     addToChore: (addition) => addToChore(userId, addition),
+    screenshot: () => screenshot(userId),
+    stopChore: () => stopChore(userId),
     status: () => status(userId),
   };
 }

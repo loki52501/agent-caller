@@ -98,6 +98,7 @@ describe("texts in", () => {
       userForNumber: async (n) => (n === "+15550001111" ? "demo" : undefined),
       hasInvite: async (n) => n === "+15550002222",
       startSignup: async (n) => (signups.push(n), true),
+      intercept: async (m) => (/^LOGIN\b/.test(m.text) ? { consumed: true, reply: "Filled." } : { consumed: false }),
       converse: async (_u, text) => (heard.push(text), `On it: ${text}`),
       send: async (to, text) => void sent.push([to, text]),
     });
@@ -135,6 +136,13 @@ describe("texts in", () => {
     await t.text("+19990000000", "hello");
     expect(t.signups).toEqual(["+15550002222"]);
     expect(t.sent.map(([, x]) => x)).toEqual([expect.stringMatching(/calling you now/), "This number is not set up for this agent."]);
+  });
+
+  it("takes a LOGIN reply the agent asked for, before the model and before the secret filter", async () => {
+    const t = setup();
+    await t.text("+15550001111", "LOGIN K7Q2\nuser: kai\npass: hunter2");
+    expect(t.heard).toEqual([]);
+    expect(t.sent).toEqual([["+15550001111", "Filled."]]);
   });
 
   it("does not pass a texted passcode to the model", async () => {

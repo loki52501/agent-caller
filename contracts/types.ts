@@ -153,6 +153,10 @@ export type ConverseDeps = {
    * or with `none` when no chore is under way.
    */
   addToChore?: (addition: string) => Promise<{ added: "merged" | "follow_up" | "none"; runId?: string }>;
+  /** Takes a picture of the browser of the chore running now and sends it to the user. Resolves with what to tell them. */
+  screenshot?: () => Promise<string>;
+  /** Stops the chores running now by closing their browsers. Resolves with what to tell the user. */
+  stopChore?: () => Promise<string>;
   /** One line on the user's latest run. */
   status: () => Promise<string>;
 };

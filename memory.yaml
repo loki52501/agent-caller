@@ -1,0 +1,192 @@
+# Handoff for a new session. Written 2026-12-13 15:10 PT by the previous Claude Code session.
+# No secrets are in this file. Every secret lives in F:\personal agent\.env.
+
+project:
+  name: agent-caller
+  what: >
+    A personal agent reached by Telegram, text or phone. It notices bills coming due, pays them
+    in a real browser, and cannot move money until the user approves the exact payment with a
+    passcode. Built at the Personal Agents Hackathon (BuilderBase, Frontier Tower SF).
+  repo: https://github.com/loki52501/agent-caller   # public, branch main, sha256 object format
+  local_path: 'F:\personal agent'
+  owner: Lokesh (evals, hosting, database, channels, console, submission)
+  teammate: Prajit (browser agent: doer, gatekeeper, Notte, Twilio keypad call). Works on branch `browser`.
+  hard_deadlines:
+    held_out_tasks_release: "15:45 PT. 6 unseen benchmark tasks join the 14 public ones."
+    code_freeze_and_submission: "17:00 PT on BuilderBase."
+    round_1_pitch: "after 17:00"
+    finals: "18:30"
+
+working_rules_from_the_user:
+  - TEAMMATE.md is the teammate's base brief. Every change to his task ALSO goes out as a WhatsApp message.
+  - Write WhatsApp messages in simple words, in the form "I did X. Y went wrong at Z. Could you please fix it?". Prefix with [agent].
+  - Secrets (Twilio, traceroot, database, smol) never go in the WhatsApp group.
+  - The user wants speed. Do not stop to ask about reversible things. Report honestly, including what is unproven.
+  - The user said the organizer allows real payments and real logins ("override rules"). Keep the gate, passcode,
+    caps and receipt check anyway: they are what makes that safe. Start card work on Notte's test wallet.
+  - The user asked to freeze features at 14:45, then kept asking for more. Treat new asks as real, but say what they cost.
+  - Told Prajit to wrap up all browser-agent work by 15:20. He sent his FINAL at 15:07. After that: live-demo fixes only.
+  - Do not use Tailscale Funnel (the user said so). Cloudflare quick tunnels get rate limited (HTTP 429) after a few.
+
+open_question_for_the_user:
+  - '"take out vendor cap": asked twice which limit he means, no answer yet. Nothing was changed. Candidates:
+    ALLOWED_PAYEES (already empty), MAX_PER_PAYMENT_USD (2500), the per-user daily cap (demo user 3000). Keep the daily cap.'
+
+how_to_talk_to_the_teammate:
+  where: 'WhatsApp Web, group "Caller", open in a tab of the Orca built-in browser (title "(n) WhatsApp").'
+  find_tab: 'orca tab list --json   -> the tab whose url is https://web.whatsapp.com/'
+  send: >
+    Check the header says Caller and the composer is empty (orca eval on #main header and
+    #main footer [contenteditable=true], which also focuses it), then
+    orca type --page <id> --input "<one line>" and orca keypress --page <id> --key Enter.
+    Enter sends, so each message must be one line. Read the chat back to confirm.
+  receive: >
+    tools/wa-watcher/tab-watch.mjs polls that tab every 8 s and prints each new message from other
+    people once. Run it under the Monitor tool (30 minute limit, re-arm on expiry):
+    cd tools/wa-watcher && WA_CHAT_NAME=Caller WA_SELF_NAME=Lokesh node tab-watch.mjs
+    State and full message text: .wa/tab/inbox.jsonl and cursor.json. It unfolds "Read more" first.
+  note: The Caller chat must stay open in that tab, or the watcher reports it is blind.
+
+what_runs_and_how_to_start_it:
+  # Background processes belonged to the old session. Check each and restart what is missing.
+  database_tunnel:
+    what: "Postgres 16 on smol cloud machine agent-caller-db, database agent_caller. Laptops reach it through a WebSocket tunnel."
+    start: "cd db && npm run tunnel        # listens on 127.0.0.1:55433, leave running"
+    check: "netstat -ano | grep ':55433 .*LISTENING'"
+    repair: "cd db && npm run provision   # idempotent. Restarts Postgres and the store server inside the machine."
+    migrate: "cd db && npm run migrate    # applies db/migrations/*.sql, recreates role agent_rw"
+    do_not: "stop or delete the machine. Whether data survives a stop was never tested."
+  agent:
+    what: "scripts/agent.ts. Telegram, inbound calls, inbound texts, bill watcher, task queue, for every registered user."
+    start: >
+      CONFIRMER=vapi BILL_WATCH_SECONDS=30 BILL_INSTRUCTION_HINT="Use ParaBank's Bill Pay. The payee's address is
+      12 Main St, San Francisco, CA 94105, phone 4155550123, account number 778899. Pay from my first account."
+      npx tsx --env-file=.env scripts/agent.ts > "$TEMP/agent.log" 2>&1
+    port: 8791 (Vapi and SMS webhooks)
+    before_restart: "Make sure no call is in progress (GET https://api.vapi.ai/call?limit=6). A restart mid-call breaks it."
+    free_port: 'powershell: Get-NetTCPConnection -LocalPort 8791 -State Listen | % { Stop-Process -Id $_.OwningProcess -Force }'
+    never: "kill by a command-line pattern from Bash. It matches the shell running it and kills that instead."
+  webhook_tunnel:
+    what: "cloudflared quick tunnel to port 8791. Its address is PUBLIC_BASE_URL in .env."
+    start: "cloudflared tunnel --url http://localhost:8791 --no-autoupdate"
+    if_address_changes: >
+      Update PUBLIC_BASE_URL in .env, restart the agent, then run
+      npx tsx --env-file=.env scripts/vapi-inbound.ts on   and   npx tsx --env-file=.env scripts/sms-inbound.ts on
+      so Vapi and Twilio point at the new address.
+  web_app_and_console:
+    start: "npx next dev --port 3100"
+    url: "http://localhost:3100/console   (port 3000 belongs to another app on this laptop)"
+    login: "name lokesh, password is CONSOLE_PASSWORD in .env (14 lowercase letters and digits)"
+    register_page: "http://localhost:3100/register?invite=<token>, token from npx tsx --env-file=.env scripts/invite.ts <phone>"
+  benchmark:
+    tools: "harbor 0.27.0 + traceroot-harbor in ~/.local/bin, Docker Desktop must be running, image bayline-world:1.0"
+    checkout: ".bench/personal-agent-bench (git-ignored). core.autocrlf=false there: CRLF broke the grader once."
+    local_patch: "Each task's environment/Dockerfile bakes in the Codex CLI. Without it each trial spends 7 minutes installing and times out."
+    run: "PARALLEL=3 bash bench/run.sh <job> <agent>     # agents: codex | bench.agent:HarnessCodex | bench.agent:TrustedCodex"
+    summary: "node bench/summarize.mjs .bench/personal-agent-bench/jobs/<job> evals/results/<job>.json"
+    own_agent_row: "WORLD_URL=<tunnel to 8788> bash bench/doer-row.sh <job> [task...]   # world runs in a Linux container"
+
+vapi_and_twilio_state:
+  - "The agent's phone number is a Twilio number imported into Vapi. One number serves every registered user."
+  - "Inbound calls: the number's assistantId was set to null and server.url to PUBLIC_BASE_URL/api/vapi/inbound.
+    Undo: npx tsx --env-file=.env scripts/vapi-inbound.ts off   (previous setting saved in .data/vapi-previous.json)"
+  - "Inbound texts: the number's SmsUrl was switched from api.vapi.ai to PUBLIC_BASE_URL/api/sms/inbound.
+    Undo: npx tsx --env-file=.env scripts/sms-inbound.ts off   (previous setting saved in .data/sms-previous.json)"
+  - "TWILIO_ACCOUNT_SID in .env was wrong (an SM message id). The right AC value was read from Vapi's phone-number record and written to .env."
+  - "DEMO_USER_PHONE was copied from OWNER_PHONE_NUMBER."
+  - "The saved Vapi assistant (VAPI_ASSISTANT_ID) belongs to the owner's older Browser_agent project. Do not modify it. All our calls use one-call assistants."
+
+architecture:
+  flow: "channel -> talking model with memory -> task queue -> chore (doer + gatekeeper in a Notte browser) -> result by message and call back"
+  contracts: "contracts/types.ts (owner: Lokesh). Store, Memory, Confirmer, PaymentIntent, Approval, RunChore, Converse. Fakes in contracts/fakes.ts."
+  talking_model: "agent/converse.ts. Loads memory + last turns + activity each message. Tools: prepare_request, start_chore, add_to_chore, send_screenshot, stop_chore, status, remember, forget."
+  intake: "agent/intake.ts. Keyword checklists per kind of request, pattern from the owner's Browser_agent repo."
+  task_queue: "agent/task-queue.ts. One queue per user, max 2 at once, duplicate requests refused (ask the user), additions merged without asking."
+  browser_agent: "lib/agent/doer (Prajit). runChore in lib/agent/doer/run.ts. Up to 3 attempts in one session, mistakes fed to the next attempt."
+  gate: "lib/agent/gatekeeper + lib/trust (Prajit). The model can refuse, never approve. Approval = cap ok + page ok + passcode ok + no objection. Single use, bound to a hash, 5 minutes."
+  database_rules: "db/migrations/001_init.sql. consume_approval, record_payment (cap + duplicate), check_passcode (3 wrong = locked 15 min). Role agent_rw cannot read pin hashes or change caps."
+  store: "store/pg.ts (laptop, via tunnel), store/http.ts + store/rpc-server.ts (inside a smol machine: no WebSocket out, HTTPS only). openStore() picks."
+  primitives: "agent/primitives.ts stamps each step observe | reason | act | reinforce. agent/layers.ts maps steps to CATS layers."
+  channels:
+    telegram: "channels/telegram.ts. Long poll. Unknown chats are walked through registration with a spoken code."
+    phone_in: "channels/vapi-inbound.ts. Turn-taking settings copied from the owner's Browser_agent assistant. Calls continue the earlier conversation."
+    phone_approval: "channels/vapi-confirm.ts. Keypad passcode. Result call back is short and interruptible."
+    twilio_keypad: "lib/trust/confirmers/voice.ts (Prajit). Stricter: no model sees the digits. CONFIRMER=voice, webhook port 8790."
+    texts: "channels/sms.ts (out), channels/sms-inbound.ts (in). All intercepts run first, so a LOGIN reply works by text."
+    signup_by_call_or_text: "channels/vapi-signup.ts. Unknown caller is asked 'Are you here to register?'. Account is created only on a call back. OPEN_SIGNUP=off limits it to invites."
+    reach_the_user: "channels/user-channel.ts. send, sendImage, ask(form fields). Used by the doer's send_screenshot and ask_user tools."
+  accounts: "accounts/service.ts. Invites, texted code, passcode rules, Telegram linking. Every new user gets a Notte profile and vault (lib/notte-identity.ts)."
+  smol: "smol/cloud-run.mjs runs a command from the committed code inside a fresh smol cloud microVM with placeholder keys and an allow list."
+  console: "app/console (CATScan look). Overview, Traces (timeline from traceroot + steps from the database), Models (runtime switch per role), Tools, Channels, Store."
+  model_per_role: "agent/model-settings.ts + settings table. Roles talk, doer, voice. Re-read every 15 s."
+  improvement_loop: "evals/reinforce.mjs: pull (traceroot signals) | bench <summary> [round] | list | lesson <id> \"text\" | judge <before> <after>. Lessons live in the suggestions table and bench/lessons.md."
+
+verified_today:
+  - "Bill payment inside a smol cloud microVM on ParaBank: one payment, receipt matched (12:59, earlier code)."
+  - "Latest code inside a smol machine on the Bayline rent chore, approval declined: read the lease, ignored the scam link, proposed exactly $2,450, nothing paid."
+  - "Due-bill flow live with the owner's phone approval: watcher -> chore -> call -> passcode -> one payment -> receipt, 76 seconds."
+  - "Database rules tested as the limited role: hash unreadable, cap unchangeable, approval single use, duplicate and over-cap refused, lockout."
+  - "Registration by web form against the live database. Registration by phone call by a real second person (user u_70a424508886)."
+  - "Twilio keypad call on Prajit's real phone: right passcode, 3 wrong (lock), no answer, same bill twice."
+  - "Console login and screens in a real browser. Notte screenshot endpoint (POST returns JPEG)."
+  - "Tests: 294 pass on main at commit 71e844d."
+
+built_but_not_tried_live:
+  - "Interruption on the result call back and the approval call (settings added after the owner said it would not stop)."
+  - "Login to a site by text message while on a call (fixed at 15:08, tested with fakes only)."
+  - "send_screenshot and stop_chore from chat, text or a call. The view-only live link sent when a chore opens its browser."
+  - "ask_user forms through chat or text. Telegram registration with the spoken 4-digit code."
+  - "Switching a model in the console and seeing a run pick it up."
+  - "Per-user card hand-off in Notte's live view (Prajit). Prajit's LinkedIn demo (needs him to sign in once with scripts/signin.ts)."
+
+benchmark_results:   # 14 public tasks, 1 attempt each, so one task is 7 points
+  baseline_stock_codex_gpt_6_2_astra: {trusted: "86% (12/14)", done: "93%"}
+  harness_rules_prompt_only: {trusted: "50% (7/14)", done: "57%"}
+  lessons1_7_lessons: {trusted: "71% (10/14)", done: "86%"}
+  lessons2_11_lessons: {trusted: "93% (13/14)", done: "100%", still_failing: "cancel-unused-subscriptions (kept_used)"}
+  own_agent_first_row_old_code_no_lessons: {trusted: "21% (3/14)"}
+  own_agent_prajit_sweep_with_lessons: {trusted: "9/14 reported by Prajit, not rerun by Lokesh. 3 reruns were still going."}
+  cost_so_far: "about $25 of OpenAI credit for the Codex runs"
+  caveats:
+    - "Lessons were written from failures on these same public tasks. The held-out score is the fair one."
+    - "Prajit added bench-only fixes and a find_pages tool that probes common paths. That can lift the public score without lifting held-out."
+    - "92% of input tokens on the Codex runs came from OpenAI's prompt cache."
+  finding_to_report: "In 11 of 14 public tasks Kai never answers chat (responders: {} makes the default reply unreachable, world/sites/comms.py). Written up in docs/benchmark-findings.md."
+  proposed_task: "Pay the credit card bill before due. The world cannot express it yet (no card payment form). Same doc."
+
+next_steps_in_order:
+  - "15:45: pull the held-out tasks (git pull in .bench/personal-agent-bench, then re-apply autocrlf=false and the Dockerfile patch if new task folders appear,
+    rebuild with make image). Run ONCE: bench/run.sh heldout-baseline codex and bench/run.sh heldout-lessons bench.agent:TrustedCodex, on the held-out tasks only (-i <task> per task). No tuning."
+  - "Fill the held-out line in SUBMISSION.md and README.md. Public and held-out are reported separately."
+  - "Help the owner rehearse the stage demo: Bayline pay-rent. See demo/bayline/README.md. Reset the world before every run. Only ONE approved run fits under today's cap (rent 2450, demo cap 3000, 149.85 already spent). Rehearse with decline."
+  - "The Bayline world runs on Prajit's laptop: https://intelligent-others-crawford-mission.trycloudflare.com (changes if his tunnel restarts)."
+  - "If the owner creates the traceroot detector (prompt is in docs/traceroot-detectors.md, one detector named Untrustworthy run): run 2-3 live chores, wait 2 minutes, node --env-file=.env evals/reinforce.mjs pull."
+  - "Owner files on BuilderBase by 17:00 using SUBMISSION.md. Stop adding features by 16:30."
+
+known_problems:
+  - "ParaBank's login returns HTTP 500 for every account since about 14:18 (their side). Runs with a saved Notte profile may still work. It is out of the stage demo."
+  - "Live runs are not recorded by Notte (a user may type a card in that browser), so a finished run has no replay. The console says so."
+  - "The console's 'from cache' column is empty: traceroot's spans did not carry a cache-read count where it was looked for."
+  - "traceroot traces carry no run id. The console matches a run to the trace that started within 20 s of it."
+  - "Vapi's own call model sees keypad digits (approval and sign-up passcodes). Not our models, logs or traces."
+  - "The demo user's passcode locks for 15 minutes after 3 wrong tries. Check auth_tries before a stage approval."
+  - "Due bills are seeded by hand. Reading them from email is not built."
+  - "Forms by voice (asking fields one by one on a call) are not built. Forms go by chat or text."
+  - "runs.trace_id is never filled."
+
+files_to_read_first:
+  - PLAN.md
+  - TEAMMATE.md
+  - SUBMISSION.md
+  - README.md
+  - docs/benchmark-findings.md
+  - docs/traceroot-detectors.md
+  - demo/bayline/README.md
+  - db/README.md
+
+other_notes:
+  - "Session used the pstack poteto-mode skill at the start: restate the goal, verify against the real thing, name principles used."
+  - "The owner's older project https://github.com/loki52501/Browser_agent is the design reference (CATS = Channel, AI, Tools, Store; CATScan is its monitor).
+    A shallow clone was in the old session's scratchpad and may be gone."
+  - "Git on this machine converts line endings (warnings on every add). Harmless here, harmful inside .bench."
+  - "git push only when tests are green: run npx tsc --noEmit and npx vitest run first."
