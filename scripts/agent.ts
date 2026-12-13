@@ -9,7 +9,7 @@ import { createAccounts } from "../accounts/service";
 import { converse } from "../agent/converse";
 import { createTaskQueue } from "../agent/task-queue";
 import { createChatConfirm } from "../channels/chat-confirm";
-import { sendSms, smsConfigFromEnv } from "../channels/sms";
+import { redactSms, sendSms, smsConfigFromEnv } from "../channels/sms";
 import { createTelegram, type Intercept } from "../channels/telegram";
 import { createUserChannel, setUserChannel } from "../channels/user-channel";
 import { createVapiConfirm } from "../channels/vapi-confirm";
@@ -162,7 +162,14 @@ if (process.env.CONFIRMER === "vapi") {
         userForNumber: userForPhone,
         hasInvite: async (n) => signup!.openSignup || (await accounts.hasInviteFor(n).catch(() => false)),
         startSignup: (n) => signup!.startFor(n),
-        intercept: (m) => reach.intercept(m),
+        // Every intercept, the same ones Telegram uses: a LOGIN reply, a form reply, an approval.
+        intercept: async (m) => {
+          for (const i of intercepts) {
+            const r = await i(m as Parameters<Intercept>[0]);
+            if (r.consumed) return r;
+          }
+          return { consumed: false };
+        },
         converse: (userId, text) => converse({ userId, channel: "sms", text }, depsFor(userId)),
         send: async (to, text) => void (await sendSms(sms, to, text)),
       })
@@ -229,7 +236,18 @@ intercepts.push(reach.intercept);
 try {
   const path = "../lib/trust/credentials/channel";
   const mod = await import(path);
-  mod.setCredentialChannel({ send: (u: string, text: string) => telegram.sendToUser(u, text), deleteMessage: telegram.deleteMessage });
+  // A login request goes wherever the user can read it: their Telegram chat, or a text to their phone.
+  // The reply comes back on the same channel, is read by code, and is then deleted or blanked.
+  mod.setCredentialChannel({
+    send: async (u: string, text: string) => {
+      if (!(await reach.channel.send(u, text))) throw new Error("no chat channel");
+    },
+    deleteMessage: async (ref: unknown) => {
+      const r = ref as { chatId?: number; messageId?: number; smsSid?: string } | undefined;
+      if (r?.smsSid && sms) await redactSms(sms, r.smsSid);
+      else if (r?.chatId !== undefined && r.messageId !== undefined) await telegram.deleteMessage({ chatId: r.chatId, messageId: r.messageId });
+    },
+  });
   intercepts.unshift((m) => mod.credentialBroker().intercept(m));
   console.log("[agent] login handler attached");
 } catch {

@@ -47,6 +47,7 @@ const VOICE_RULES = [
   "Never say a chore is finished, and never state a result, unless a tool result gave it to you. If a tool call fails or returns nothing, say plainly that you cannot reach the agent right now and nothing is running.",
   "When a chore will take a while, say you will call back when it is finished or if there is a problem, and ask if there is anything else. Anything else they ask runs alongside.",
   "Never read out a passcode, password or card number, and never ask for one on this call. Payments are approved on a separate call back with the keypad.",
+  "If a chore needs a login for a site, the caller gets the instructions by text message or in their chat, and they reply there. Say: I am sending the login instructions to your phone by text, reply there in that format. Never ask them to say a username or password on the call, and if they start to, stop them.",
   "When they ask what is due, call due_bills.",
 ].join(" ");
 

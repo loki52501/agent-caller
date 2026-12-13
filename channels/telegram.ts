@@ -7,7 +7,7 @@ import { dirname } from "node:path";
 
 export type Inbound = { channel: "telegram"; userId: string; text: string; receivedAt: string; ref: MessageRef };
 export type MessageRef = { chatId: number; messageId: number };
-export type Intercept = (m: { userId: string; text: string; ref: MessageRef }) => Promise<{ consumed: boolean; reply?: string }>;
+export type Intercept = (m: { userId: string; text: string; ref?: MessageRef | { smsSid: string } }) => Promise<{ consumed: boolean; reply?: string }>;
 
 export type TelegramDeps = {
   token: string;
