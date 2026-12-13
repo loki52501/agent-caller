@@ -8,7 +8,7 @@ import { FakeConfirmer } from "../contracts/fakes";
 import { runChore } from "../lib/agent/doer/run";
 import { openStore } from "../store/http";
 
-const { values } = parseArgs({ options: { workspace: { type: "string" }, user: { type: "string", default: "demo" }, confirmer: { type: "string", default: "decline" } } });
+const { values } = parseArgs({ options: { workspace: { type: "string" }, user: { type: "string", default: "demo" }, confirmer: { type: "string", default: "decline" }, instruction: { type: "string" } } });
 if (!values.workspace) {
   console.error("usage: scripts/chore-once.ts --workspace <dir> [--confirmer approve|decline] [--user demo]");
   process.exit(2);
@@ -19,7 +19,8 @@ const req = {
   userId: values.user!,
   mode: "live" as const,
   workspaceDir: values.workspace,
-  instruction: readFileSync(join(values.workspace, "instruction.md"), "utf8").trim(),
+  // --instruction overrides the workspace's own instruction.md.
+  instruction: values.instruction ?? readFileSync(join(values.workspace, "instruction.md"), "utf8").trim(),
 };
 console.log(`run ${req.runId}, store over ${via}, confirmer ${values.confirmer}`);
 await store.startRun(req, { channel: "cli" });
