@@ -133,7 +133,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
   async function guardClick(ref: string): Promise<{ blocked: { blocked: true; message: string } } | { sensitive: boolean }> {
     const label = await labelFor(ctx.sessionId, ctx.elements, ref, ctx.mask);
     if (label === undefined) return { blocked: { blocked: true, message: `No element matches "${ref}". Use an id or selector exactly as listed by observe.` } };
-    if (!isCommitLabel(label)) return { sensitive: false };
+    if (!isCommitLabel(label, ctx.req.mode !== "bench")) return { sensitive: false };
     if (ctx.req.mode !== "bench" && !ctx.intent && ctx.oneTap) {
       const page = await read();
       const t = ctx.oneTap;
@@ -275,7 +275,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
               if (staleId(ref)) return STALE;
               if (ctx.intent) return { approved: false, message: "A payment is in progress in this run; use propose_payment for money." };
               const label = await labelFor(ctx.sessionId, ctx.elements, ref, ctx.mask);
-              if (label === undefined || !isCommitLabel(label)) return { approved: false, message: `"${ref}" is not a booking, registration or send button; click it directly or goto its page.` };
+              if (label === undefined || !isCommitLabel(label, true)) return { approved: false, message: `"${ref}" is not a booking, registration or send button; click it directly or goto its page.` };
               const page = await read();
               if (!movesNoMoney(label, page)) return { approved: false, message: "This page shows money or the button names a payment. Use propose_payment; one-tap approval is only for commitments that move no money." };
               if (!hasCredentialChannel()) return { approved: false, message: "There is no chat channel to ask the user. Do not click. Finish with status needs_user." };

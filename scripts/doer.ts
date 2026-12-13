@@ -6,6 +6,7 @@
 // --mode live runs without the bench shortcuts: every commit click stays behind the gate (default bench).
 // --steps-out <file> writes every recorded step as JSON.
 // --chat-sim-wrong answers with a wrong code three times.
+// --ask-terminal shows one-tap YES/NO asks (live mode) in this terminal and reads your answer from the keyboard.
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { FakeConfirmer, MemoryStore } from "../contracts/fakes";
@@ -13,7 +14,7 @@ import { runChore } from "../lib/agent/doer/run";
 import { ChatConfirmer, parseAskThresholdCents } from "../lib/trust/confirmers/chat";
 import { credentialBroker, setCredentialChannel } from "../lib/trust/credentials";
 
-const { values } = parseArgs({ options: { workspace: { type: "string" }, "instruction-file": { type: "string" }, approve: { type: "boolean", default: false }, "bench-chat": { type: "boolean", default: false }, "chat-sim": { type: "boolean", default: false }, "chat-sim-wrong": { type: "boolean", default: false }, "steps-out": { type: "string" }, user: { type: "string", default: "kai" }, "live-identity": { type: "boolean", default: false }, "no-profile": { type: "boolean", default: false }, mode: { type: "string", default: "bench" } } });
+const { values } = parseArgs({ options: { workspace: { type: "string" }, "instruction-file": { type: "string" }, approve: { type: "boolean", default: false }, "bench-chat": { type: "boolean", default: false }, "chat-sim": { type: "boolean", default: false }, "chat-sim-wrong": { type: "boolean", default: false }, "steps-out": { type: "string" }, user: { type: "string", default: "kai" }, "live-identity": { type: "boolean", default: false }, "no-profile": { type: "boolean", default: false }, mode: { type: "string", default: "bench" }, "ask-terminal": { type: "boolean", default: false } } });
 if (!values.workspace || !values["instruction-file"]) {
   console.error("usage: scripts/doer.ts --workspace <dir> --instruction-file <file> [--approve]");
   process.exit(2);
@@ -34,6 +35,18 @@ if (values["chat-sim"] || values["chat-sim-wrong"]) {
         }, 200 * (i + 1));
     },
     async deleteMessage() { console.log("[chat] user's reply deleted"); },
+  });
+}
+
+if (values["ask-terminal"]) {
+  const rl = (await import("node:readline")).createInterface({ input: process.stdin });
+  setCredentialChannel({
+    async send(userId, text) {
+      console.log(`\n[agent asks] ${text}`);
+      process.stdout.write("> ");
+      rl.once("line", (answer) => credentialBroker().intercept({ userId, text: answer }));
+    },
+    async deleteMessage() {},
   });
 }
 
