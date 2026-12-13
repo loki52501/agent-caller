@@ -85,10 +85,19 @@ describe("voice confirmer", () => {
     expect(await second.pending).toEqual({ ok: false, why: "locked" });
   });
 
-  it("silence counts as a wrong try and never approves", async () => {
+  it("silence (voicemail picked up) never approves and refuses as no_answer", async () => {
     const { deps, start } = setup();
     const { pending, token } = await start();
     for (let i = 0; i < 3; i++) await onGather({ token, form: {} }, deps);
+    expect(await pending).toEqual({ ok: false, why: "no_answer" });
+  });
+
+  it("silence mixed with a wrong passcode still refuses as wrong_passcode", async () => {
+    const { deps, start } = setup();
+    const { pending, token } = await start();
+    await onGather({ token, form: {} }, deps);
+    await onGather({ token, form: { Digits: "0000" } }, deps);
+    await onGather({ token, form: {} }, deps);
     expect(await pending).toEqual({ ok: false, why: "wrong_passcode" });
   });
 

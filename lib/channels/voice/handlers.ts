@@ -23,6 +23,7 @@ export async function onGather(req: VoiceRequest, deps: VoiceHandlerDeps): Promi
   const call = getCall(req.token);
   if (!call || !isOpen(call)) return gone();
   const digits = req.form.Digits ?? "";
+  if (digits) call.heardDigits = true;
   const verdict = digits ? await deps.store.checkPasscode(call.userId, digits) : "wrong";
   if (!isOpen(call)) return gone();
   if (verdict === "ok") {
@@ -35,7 +36,7 @@ export async function onGather(req: VoiceRequest, deps: VoiceHandlerDeps): Promi
   }
   call.wrongTries += 1;
   if (call.wrongTries >= MAX_TRIES) {
-    call.settle({ ok: false, why: "wrong_passcode" });
+    call.settle({ ok: false, why: call.heardDigits ? "wrong_passcode" : "no_answer" });
     return ok(twimlSay("Too many wrong attempts. Goodbye."));
   }
   return ok(twimlGather("That passcode was not correct.", gatherUrl(deps.publicBaseUrl, call.token)));

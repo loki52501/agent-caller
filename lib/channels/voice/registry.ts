@@ -11,6 +11,8 @@ export type PendingCall = {
   userId: string;
   state: CallState;
   wrongTries: number;
+  /** Whether any keypad digits arrived; three silent prompts mean nobody answered (voicemail), not a wrong passcode. */
+  heardDigits?: boolean;
   settle(result: ConfirmResult): void;
 };
 
