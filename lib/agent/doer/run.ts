@@ -5,7 +5,7 @@ import path from "node:path";
 import { generateText, hasToolCall, stepCountIs } from "ai";
 import { config } from "../../config";
 import { model } from "../../llm";
-import { notte, stopSession } from "../../notte";
+import { embedUrl, notte, stopSession } from "../../notte";
 import { loadIdentity, userVault, type NotteIdentity } from "../../notte-identity";
 import { flushTraces, getCurrentTraceId, initTracing, observe, updateCurrentTrace } from "../../tracing";
 import type { GateDecision, PaymentIntent, Report, RunChore, Step } from "../../trust/contracts";
@@ -47,7 +47,7 @@ export const runChore: RunChore = async (req, deps) => {
     const sessionId = s.session_id;
     updateCurrentTrace({ metadata: { notteSessionId: sessionId, traceId: getCurrentTraceId() } });
     const mask = { ...emptyMask(), selectors: () => credentialBroker().maskSelectors(req.runId) };
-    const ctx: DoerCtx = { req, sessionId, store, elements: new Map(), vault, mask, siteUrls: siteUrlsFrom(sites), ...(identity.personaId ? { personaId: identity.personaId } : {}), ...(identity.vaultId ? { userVault: userVault(identity.vaultId) } : {}) };
+    const ctx: DoerCtx = { req, sessionId, store, elements: new Map(), vault, mask, siteUrls: siteUrlsFrom(sites), ...(s.viewer_url ? { viewerUrl: embedUrl(s.viewer_url) } : {}), ...(identity.personaId ? { personaId: identity.personaId } : {}), ...(identity.vaultId ? { userVault: userVault(identity.vaultId) } : {}) };
     // Live: Notte's card-spend approval link goes straight to the user's chat, built by code; the model never sees it.
     if (req.mode !== "bench" && hasCredentialChannel())
       ctx.sendApprovalLink = (url) => sendToUser(req.userId, `To finish the card payment${ctx.intent ? ` of $${(ctx.intent.amountCents / 100).toFixed(2)} to ${ctx.intent.payee}` : ""} you already approved by phone, confirm it here: ${url}`);
