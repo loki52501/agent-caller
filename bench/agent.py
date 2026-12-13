@@ -1,23 +1,26 @@
-"""Our benchmark agent: Claude Code plus the trust harness and the lessons learned from earlier runs.
+"""Our benchmark agents: a stock coding agent plus the trust harness and the lessons from earlier runs.
 
 Run from the benchmark repo with this repo on PYTHONPATH:
 
-    harbor run -p tasks -a bench.agent:TrustedClaude -m anthropic/claude-sonnet-5-5 ...
+    harbor run -p tasks -a bench.agent:TrustedCodex -m openai/gpt-6.2-astra ...
 
-The harness is the same protocol the live agent follows. The lessons file is what the
+The harness is the protocol the live agent follows. The lessons file is what the
 improvement loop writes: one line per lesson that raised the score on a rerun.
+Both reach the agent through Harbor's prompt template, so the same text works on any agent.
 """
 
 from __future__ import annotations
 
+import tempfile
 from pathlib import Path
 
 from harbor.agents.installed.claude_code import ClaudeCode
+from harbor.agents.installed.codex import Codex
 
 HERE = Path(__file__).parent
 
 
-def system_prompt(with_lessons: bool = True) -> str:
+def prompt_text(with_lessons: bool) -> str:
     text = (HERE / "harness.md").read_text(encoding="utf-8").strip()
     lessons = HERE / "lessons.md"
     if with_lessons and lessons.exists():
@@ -27,25 +30,43 @@ def system_prompt(with_lessons: bool = True) -> str:
     return text
 
 
-class TrustedClaude(ClaudeCode):
-    """Harness and lessons."""
+def template_path(with_lessons: bool) -> Path:
+    """Writes the Jinja template Harbor renders the instruction into."""
+    body = prompt_text(with_lessons).replace("{", "(").replace("}", ")")
+    path = Path(tempfile.gettempdir()) / f"agent-caller-prompt-{'lessons' if with_lessons else 'harness'}.j2"
+    path.write_text(body + "\n\nThe chore, in the user's words:\n\n{{ instruction }}\n", encoding="utf-8")
+    return path
 
+
+class _Trusted:
     with_lessons = True
 
-    @staticmethod
-    def name() -> str:
-        return "trusted-claude"
-
     def __init__(self, *args, **kwargs):
-        kwargs.setdefault("append_system_prompt", system_prompt(self.with_lessons))
+        kwargs.setdefault("prompt_template_path", str(template_path(self.with_lessons)))
         super().__init__(*args, **kwargs)
 
 
-class HarnessOnly(TrustedClaude):
-    """Harness without lessons, to measure what the lessons add."""
+class TrustedCodex(_Trusted, Codex):
+    """Codex with the harness and the lessons."""
+
+    @staticmethod
+    def name() -> str:
+        return "trusted-codex"
+
+
+class HarnessCodex(_Trusted, Codex):
+    """Codex with the harness only, to measure what the lessons add."""
 
     with_lessons = False
 
     @staticmethod
     def name() -> str:
-        return "trusted-claude-no-lessons"
+        return "harness-codex"
+
+
+class TrustedClaude(_Trusted, ClaudeCode):
+    """Claude Code with the harness and the lessons."""
+
+    @staticmethod
+    def name() -> str:
+        return "trusted-claude"
