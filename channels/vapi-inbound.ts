@@ -28,7 +28,8 @@ export function createVapiInbound(opts: VapiInboundOptions) {
     const token = randomBytes(18).toString("hex");
     calls.set(token, userId);
     setTimeout(() => calls.delete(token), 30 * 60 * 1000).unref();
-    const items = await opts.depsFor(userId).memory.recall(userId);
+    const deps = opts.depsFor(userId);
+    const [items, activity] = await Promise.all([deps.memory.recall(userId), deps.status().catch(() => "")]);
     const server = { url: `${base}/api/vapi/tool?token=${token}` };
     const fn = (name: string, description: string, properties: Record<string, unknown> = {}, required: string[] = []) => ({
       type: "function",
@@ -47,11 +48,12 @@ export function createVapiInbound(opts: VapiInboundOptions) {
         messages: [
           {
             role: "system",
-            content: `${systemPrompt(items)}\n\nYou are on a phone call. Speak in short sentences. Never read out a passcode, password or card number, and never ask for one on this call. When you start a chore, tell the caller you will call them back to approve the payment and again when it is finished. When they ask what is due, call due_bills.`,
+            content: `${systemPrompt(items, new Date(), activity)}\n\nYou are on a phone call. Speak in short sentences. Never read out a passcode, password or card number, and never ask for one on this call. When you start a chore, tell the caller you will call them back to approve the payment and again when it is finished. When they ask what is due, call due_bills.`,
           },
         ],
         tools: [
           fn("start_chore", "Start a chore in the background. The caller is called back to approve any payment.", { instruction: { type: "string" }, again: { type: "boolean", description: "True only after the caller said they want a second copy of a chore already under way." } }, ["instruction"]),
+          fn("prepare_request", "What to ask before starting a chore. Call it before start_chore for anything that is not a plain lookup.", { request: { type: "string" } }, ["request"]),
           fn("add_to_chore", "Add something to a chore already under way. Do not ask the caller first.", { addition: { type: "string" } }, ["addition"]),
           fn("status", "One line on the caller's chores."),
           fn("remember", "Save a lasting preference or fact about the caller.", { kind, key: { type: "string" }, value: { type: "string" } }, ["kind", "key", "value"]),

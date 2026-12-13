@@ -7,10 +7,11 @@ import { generateText, stepCountIs, tool } from "ai";
 import { z } from "zod";
 import type { Converse, ConverseDeps, MemoryItem } from "../contracts/types";
 import { model } from "../lib/llm";
+import { prepareRequest } from "./intake";
 
 const HISTORY_TURNS = 12;
 
-export function systemPrompt(items: MemoryItem[], now = new Date()): string {
+export function systemPrompt(items: MemoryItem[], now = new Date(), activity = ""): string {
   const of = (kind: MemoryItem["kind"]) => items.filter((i) => i.kind === kind).map((i) => `- ${i.key}: ${i.value}`).join("\n") || "- nothing yet";
   return `You are a personal agent that does money chores for one person: paying bills, cancelling memberships, disputing charges, booking things. You talk with them over text or voice, so keep replies to one or two short sentences.
 
@@ -22,10 +23,11 @@ ${of("preference")}
 Facts:
 ${of("fact")}
 What you are doing for them now:
-${of("task")}
+${of("task")}${activity ? `\nChores right now and the most recent result: ${activity}` : ""}
 
 How to work:
-- If the request is vague, ask before you act. A request is vague when you would have to guess something that changes the result: which bill or account, which day or time, which city or venue, how many people, a budget or price limit, or which of several options. Ask one short question that covers what is missing, and offer the likely choices. Do not ask about anything the memory above already answers, and do not ask more than two questions for one chore.
+- Before any chore that is more than a lookup, call prepare_request with the user's words. It returns what must be known and a few preferences. Ask for each required item that neither the user nor the memory above has already given: one short question per turn, offering the likely choices. Ask at most two of the preferences, and offer the usual default. Never ask for something already said or remembered. A plain lookup needs no questions.
+- When you used a default instead of asking, say so in the instruction you start the chore with, as a line beginning "Assumed:", for example "Assumed: one ticket, any back-row seat". The report will read the assumptions back.
 - When the request is clear, or once they have answered, call start_chore once with a complete instruction in their words plus any preference above that applies. Then tell them it has started. Do not claim it is finished.
 - When they add to or change something you are already doing ("also...", "and add...", "make it two", "use the other card"), call add_to_chore with the addition. Do not ask first and do not start a new chore. If it answers "none", nothing is under way, so treat it as a new request.
 - When a request repeats a chore that is already under way, start_chore will tell you. Then ask whether it is the same chore or a second one.
@@ -84,6 +86,11 @@ export function buildTools(userId: string, deps: ConverseDeps) {
         return { started: true, runId };
       },
     }),
+    prepare_request: tool({
+      description: "What to ask before starting a chore: the required details, a few preferences, and remembered items that may already answer them. Call it before start_chore for anything that is not a plain lookup.",
+      inputSchema: z.object({ request: z.string() }),
+      execute: async ({ request }: { request: string }) => prepareRequest(request, await deps.memory.recall(userId)),
+    }),
     add_to_chore: tool({
       description: "Add something to a chore that is already running or waiting, such as 'also add a checked bag' or 'make it two tickets'. Do not ask the user first.",
       inputSchema: z.object({ addition: z.string() }),
@@ -99,12 +106,17 @@ export function buildTools(userId: string, deps: ConverseDeps) {
 
 export function makeConverse(generate: Generate = realGenerate): Converse {
   return async (msg, deps) => {
-    const [items, turns] = await Promise.all([deps.memory.recall(msg.userId), deps.memory.history(msg.userId, HISTORY_TURNS)]);
+    const [items, turns, activity] = await Promise.all([
+      deps.memory.recall(msg.userId),
+      deps.memory.history(msg.userId, HISTORY_TURNS),
+      // What is running and how the last chore ended, so "how did that go?" needs no tool call.
+      deps.status().catch(() => ""),
+    ]);
     await deps.memory.appendTurn(msg.userId, { role: "user", channel: msg.channel, text: msg.text, at: new Date().toISOString() });
     let reply: string;
     try {
       const out = await generate({
-        system: systemPrompt(items),
+        system: systemPrompt(items, new Date(), activity),
         messages: [...turns.map((t) => ({ role: t.role === "user" ? ("user" as const) : ("assistant" as const), content: t.text })), { role: "user", content: msg.text }],
         tools: buildTools(msg.userId, deps),
       });
