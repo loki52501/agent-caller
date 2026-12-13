@@ -46,6 +46,8 @@ export type DoerCtx = {
   /** The Notte spend request for the approved intent (card wallet). Created once by fill_card. */
   cardPayment?: PaymentState;
   cardApprovalSent?: boolean;
+  /** Interactive live view of this run's browser. For code to send to the user; never put it in a tool output or step. */
+  viewerUrl?: string;
   /** Delivers Notte's card-approval link to the user privately (never to the model). */
   sendApprovalLink?: (url: string) => Promise<void>;
   /** Set when a commit click went through. record_receipt only works after this. */
@@ -302,6 +304,28 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         return r;
       }),
     }),
+
+    ...(ctx.req.mode !== "bench"
+      ? {
+          hand_off_card: tool({
+            description:
+              "Live mode checkout, after propose_payment returned 'approved' and the card form is showing: the user types their own card into the checkout page through a private live view that code sends them. You never see or type the card. You get back only card_entered (true or false). If true, click the pay button once. If false, do not click: finish needs_user.",
+            inputSchema: z.object({}),
+            execute: step("hand_off_card", async () => {
+              if (!ctx.intent || !ctx.approval || ctx.decision?.state !== "approved")
+                return { card_entered: false, message: "Refused: no approved payment for this page. Fill the non-card fields, call propose_payment, and only after it is approved call hand_off_card." };
+              if (!ctx.viewerUrl || !hasCredentialChannel())
+                return { card_entered: false, message: "There is no chat channel or live view to hand the card form to the user. Do not click. Finish with status needs_user." };
+              const { amountCents, payee } = ctx.intent;
+              const text = `To pay $${(amountCents / 100).toFixed(2)} to ${payee} (approved by phone), type your card into the checkout page here. Our agent cannot see it: ${ctx.viewerUrl} Reply YES when it is entered, NO to stop.`;
+              const a = await credentialBroker().askYesNo({ userId: ctx.req.userId, text, ttlMs: ctx.commitAskTtlMs });
+              ctx.fresh = false;
+              if (a === "no") return { card_entered: false, message: "The user did not enter a card. Do not click. Finish with status needs_user." };
+              return { card_entered: true, message: "The user entered their card. Click the pay button once now." };
+            }),
+          }),
+        }
+      : {}),
 
     record_receipt: tool({
       description: "After a successful submit click: pass the confirmation number or id exactly as shown on the page. The code re-reads the page and checks it.",

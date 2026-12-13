@@ -39,6 +39,9 @@ export const connectWallet = (mode: "test" | "live" = "test") =>
   call<{ id: string; status: string; connection_url?: string | null; connection_phrase?: string | null; expires_at?: string | null }>("POST", "/payments/connect", { mode });
 export const walletStatus = () => call<{ id?: string | null; status: string; connection_url?: string | null; connection_phrase?: string | null }>("GET", "/payments/connection");
 
+/** The Notte Link wallet belongs to our whole Notte account, so only this one user may spend from it. */
+export const sharedWalletUser = (): string => process.env.SHARED_WALLET_USER ?? "demo";
+
 export type FillCardResult = { card_filled: boolean; filled: string[]; reason?: string; approval_url?: string };
 
 const quote = (s: string) => JSON.stringify(s);
@@ -56,6 +59,8 @@ export async function fillCard(
   deps: { api?: PaymentsApi; mode?: "test" | "live"; wait?: (ms: number) => Promise<void>; attempts?: number } = {},
 ): Promise<FillCardResult> {
   const fail = (reason: string, extra: Partial<FillCardResult> = {}): FillCardResult => ({ card_filled: false, filled: [], reason, ...extra });
+  if (ctx.req.userId !== sharedWalletUser())
+    return fail("The shared demo wallet is not this user's card. Do not use fill_card. Call hand_off_card so the user types their own card.");
   if (!ctx.intent || !ctx.approval || ctx.decision?.state !== "approved")
     return fail("Refused: no approved payment for this page. Fill the non-card fields, call propose_payment, and only after it is approved call fill_card.");
   const keys = (Object.keys(fields) as (keyof CardFields)[]).filter((k) => fields[k]);

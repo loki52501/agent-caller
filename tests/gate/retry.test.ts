@@ -24,10 +24,11 @@ vi.mock("ai", async (orig) => ({
     return { text: "" };
   }),
 }));
-const fakeBrowser = vi.hoisted(() => ({ sessionsStarted: 0 }));
+const fakeBrowser = vi.hoisted(() => ({ sessionsStarted: 0, lastStart: undefined as Record<string, unknown> | undefined }));
 vi.mock("@/lib/notte", () => ({
-  notte: () => ({ sessions: { start: async () => (fakeBrowser.sessionsStarted++, { session_id: "s1" }), execute: async () => ({ success: true }) } }),
+  notte: () => ({ sessions: { start: async (o: Record<string, unknown>) => (fakeBrowser.sessionsStarted++, (fakeBrowser.lastStart = o), { session_id: "s1", viewer_url: "https://viewer.notte.test/s1" }), execute: async () => ({ success: true }) } }),
   stopSession: async () => ({}),
+  embedUrl: (u: string) => `${u}?mode=embed-minimal&interactive=1`,
 }));
 vi.mock("@/lib/llm", () => ({ model: () => ({}) }));
 // No tracing exporter: a configured traceroot key would make every run flush over the network.
@@ -135,5 +136,16 @@ describe("mistake report", () => {
     expect(shouldRetry(r("failed"), 1, false)).toBe(true);
     expect(shouldRetry(r("failed"), 3, false)).toBe(false);
     for (const s of ["done", "refused", "needs_user"] as const) expect(shouldRetry(r(s), 1, false)).toBe(false);
+  });
+});
+
+describe("browser viewer for the monitoring console", { timeout: 20_000 }, () => {
+  it("records a read-only live view (no interactive=1) and keeps bench sessions recorded", async () => {
+    script.push(finish("refused", "The gate said no."));
+    const views: unknown[] = [];
+    const store = Object.assign(new MemoryStore(), { setViewer: async (runId: string, v: unknown) => { views.push([runId, v]); } });
+    await run(store);
+    expect(views).toEqual([["r1", { liveUrl: "https://viewer.notte.test/s1?mode=embed-minimal" }]]);
+    expect(fakeBrowser.lastStart?.record_session).toBe(true);
   });
 });
