@@ -2,26 +2,26 @@
 # Runs our own doer (runChore in bench mode) on benchmark tasks, one at a time, against a
 # hosted copy of each task's world, and writes a summary in the same shape as summarize.mjs.
 #   WORLD_URL=https://<tunnel to port 8788> bench/doer-row.sh <job-name> [task ...]
-# Needs .bench/personal-agent-bench (with `uv sync` done) and .bench/traceroot-harbor.
+# Needs .bench/personal-agent-bench, .bench/traceroot-harbor, and the bayline-world:1.0 image (make image).
 set -uo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 BENCH="$REPO/.bench/personal-agent-bench"
-PROXY="$REPO/.bench/traceroot-harbor/examples/bayline-pay-rent/hosted_world_proxy.py"
-PY="$BENCH/.venv/Scripts/python.exe"; [ -x "$PY" ] || PY="$BENCH/.venv/bin/python"
+# A copy of traceroot-harbor's hosted_world_proxy.py that listens on all interfaces, so the container port can be published.
+PROXY="$REPO/.bench/proxy-docker.py"
 JOB="$1"; shift
 TASKS=("$@"); [ ${#TASKS[@]} -eq 0 ] && TASKS=($(ls "$BENCH/tasks"))
 OUT="$REPO/evals/results/$JOB.jsonl"; mkdir -p "$(dirname "$OUT")"; : > "$OUT"
 cd "$REPO"
 for t in "${TASKS[@]}"; do
-  PYTHONUTF8=1 "$PY" "$PROXY" --bench-dir "$BENCH" --task "$t" --port 8788 --public-base "$WORLD_URL" > "$REPO/.bench/proxy.log" 2>&1 &
-  PROXY_PID=$!
+  # The world runs in a Linux container: on Windows its date formatting fails and pages return errors.
+  docker rm -f doer-world >/dev/null 2>&1
+  MSYS_NO_PATHCONV=1 docker run -d --rm --name doer-world -p 8788:8788 -v "$BENCH:/bench:ro" -v "$PROXY:/proxy.py:ro" \
+    --entrypoint python3 bayline-world:1.0 /proxy.py --bench-dir /bench --task "$t" --port 8788 --public-base "$WORLD_URL" >/dev/null
   for i in $(seq 1 40); do curl -s "http://127.0.0.1:8788/__health" 2>/dev/null | grep -q "\"$t\"" && break; sleep 1; done
   line=$(npx tsx --env-file=.env scripts/bench-task.ts --bench-dir "$BENCH" --task "$t" --world "$WORLD_URL" 2>/dev/null | grep -E '^\{.*"task"' | tail -1)
   [ -n "$line" ] || line="{\"task\":\"$t\",\"status\":\"crashed\",\"grade\":null}"
   echo "$line" >> "$OUT"; echo "$line" | cut -c1-260
-  kill $PROXY_PID 2>/dev/null; wait $PROXY_PID 2>/dev/null
-  # The proxy can leave a child holding the port on Windows.
-  powershell.exe -NoProfile -Command "Get-NetTCPConnection -LocalPort 8788 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id \$_.OwningProcess -Force }" >/dev/null 2>&1
+  docker rm -f doer-world >/dev/null 2>&1
   sleep 1
 done
 node -e '
