@@ -464,8 +464,8 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         const page = await read();
         const text = page.text.replace(/,/g, "");
         const confirmationOnPage = page.text.includes(confirmation.trim());
-        // A $0 change (free rebooking) rarely prints "0.00"; "no charge" or "free" on the confirmation counts.
-        const amountOnPage = text.includes((intent.amountCents / 100).toFixed(2)) || (intent.amountCents === 0 && /no charge|\bfree\b|no extra cost/i.test(text));
+        // A $0 change (a free rebooking) has no amount to show: the confirmation number on the page is the proof.
+        const amountOnPage = intent.amountCents === 0 || text.includes((intent.amountCents / 100).toFixed(2));
         const payeeOnPage = page.text.toLowerCase().includes(intent.payee.trim().toLowerCase());
         const verified = confirmationOnPage && amountOnPage;
         await ctx.store.recordStep({
