@@ -33,8 +33,12 @@ function stopsCharges(label: string): boolean {
 
 const EXTRA_COMMIT = /\b(register|sign ?up|book|reserve|rsvp|subscribe|enrol+|apply|get tickets?|add to cart|place order)\b/i;
 
-/** The trust policy's commit labels plus the ones a general web agent meets: booking, registering, signing up. */
-export const isCommitLabel = (label: string): boolean => isSensitiveLabel(label) || EXTRA_COMMIT.test(label.trim());
+/** Public actions on a social site (LinkedIn): others see them, so live runs ask the user first. */
+const SOCIAL_COMMIT = /\b(connect|follow|post|repost|comment|endorse|like|react|accept|ignore|invite|send invitations?|send now)\b/i;
+
+/** The trust policy's commit labels plus the ones a general web agent meets: booking, registering, signing up; in live runs also social actions. */
+export const isCommitLabel = (label: string, live = false): boolean =>
+  isSensitiveLabel(label) || EXTRA_COMMIT.test(label.trim()) || (live && SOCIAL_COMMIT.test(label.trim()) && !/cookie/i.test(label));
 
 /**
  * A page with no amount field (pick a flight, a plan): the amount is $0 only when every chosen option's own row says

@@ -36,17 +36,38 @@ export function siteUrlsFrom(sitesMd: string): Record<string, string> {
   return out;
 }
 
+const host = (u: string) => {
+  try {
+    return new URL(/^https?:/.test(u) ? u : `http://${u}`).hostname.replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+};
+
+/** The vault.json login for a site named by key ("bf_home"), SITES.md name ("Bay Fiber"), host ("bayfiber.example") or url. */
+export function vaultEntry(ctx: Pick<DoerCtx, "vault" | "siteUrls">, site: string) {
+  const key = site.trim().toLowerCase();
+  if (ctx.vault.sites[key]) return ctx.vault.sites[key];
+  const url = ctx.siteUrls?.[key] ?? (key.includes(".") ? key : undefined);
+  const squashed = key.replace(/[^a-z0-9]/g, "");
+  const wanted = url ? host(url) : undefined;
+  return Object.values(ctx.vault.sites).find((v) => {
+    const h = v.url ? host(v.url) : "";
+    return h !== "" && (h === wanted || h.split(".")[0] === squashed);
+  });
+}
+
 /**
  * The login tool. Order: the user's Notte vault (Notte types the real values inside the browser, from placeholders, so
  * this process never holds the password), then vault.json (benchmark), else tell the model to use needs_credentials.
  * No result carries a password.
  */
 export async function signIn(ctx: DoerCtx, site: string, resolveUrl: (u: string) => string = (u) => u) {
-  const cred = ctx.vault.sites[site.toLowerCase()];
+  const cred = vaultEntry(ctx, site);
   const lookup = cred?.url ?? ctx.siteUrls?.[site.toLowerCase()] ?? (site.includes(".") ? (/^https?:/.test(site) ? site : `https://${site}`) : undefined);
   const inVault = Boolean(ctx.userVault && lookup && (await ctx.userVault.has(lookup).catch(() => false)));
   if (!inVault && !cred)
-    return { success: false, message: `No saved login for "${site}". Known sites: ${Object.keys(ctx.vault.sites).join(", ") || "none"}. If its sign-in page asks for a login you do not have, call needs_credentials with the selectors of its fields.` };
+    return { success: false, message: `No saved login for "${site}". Known sites: ${Object.entries(ctx.vault.sites).map(([k, v]) => (v.url ? `${k} (${v.url})` : k)).join(", ") || "none"}. If its sign-in page asks for a login you do not have, call needs_credentials with the selectors of its fields.` };
   const s = ctx.sessionId;
   const n = notte().sessions;
   const root = lookup!.replace(/\/$/, "");
