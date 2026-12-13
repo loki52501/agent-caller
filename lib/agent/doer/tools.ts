@@ -8,7 +8,8 @@ import { makeIntent } from "../../trust/intent";
 import { checkReceipt } from "../../trust/receipt";
 import type { Approval, ChoreRequest, GateDecision, PaymentIntent, Report, RuleCheck, Store } from "../../trust/contracts";
 import { hide, type PageMask } from "../../trust/credentials/mask";
-import { checkCommit, isCommitLabel } from "./commit-gate";
+import { checkCommit, isCommitLabel, movesNoMoney } from "./commit-gate";
+import { credentialBroker, hasCredentialChannel } from "../../trust/credentials/channel";
 import { parallelSearch, searchKey } from "./web-search";
 import { postToKai } from "./chat";
 import { needsCredentials, signIn } from "./login";
@@ -36,6 +37,10 @@ export type DoerCtx = {
   intent?: PaymentIntent;
   approval?: Approval;
   formAtProposal?: string;
+  /** Live mode: the user said yes in chat to one money-free commit click. Built by code, spent by the click it names. */
+  oneTap?: { runId: string; host: string; label: string; form: string };
+  /** Test seam: how long ask_to_commit waits for the reply. */
+  commitAskTtlMs?: number;
   decision?: GateDecision;
   /** Set when a commit click went through. record_receipt only works after this. */
   committed?: boolean;
@@ -50,6 +55,8 @@ export type DoerCtx = {
 };
 
 export type Gate = (intent: PaymentIntent) => Promise<GateDecision>;
+
+const hostOf = (url: string): string => { try { return new URL(url).host; } catch { return ""; } };
 
 const truncate = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n...[truncated]` : s);
 
@@ -109,9 +116,17 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
     const label = await labelFor(ctx.sessionId, ctx.elements, ref, ctx.mask);
     if (label === undefined) return { blocked: { blocked: true, message: `No element matches "${ref}". Use an id or selector exactly as listed by observe.` } };
     if (!isCommitLabel(label)) return { sensitive: false };
+    if (ctx.req.mode !== "bench" && !ctx.intent && ctx.oneTap) {
+      const page = await read();
+      const t = ctx.oneTap;
+      if (t.runId === ctx.req.runId && t.host === hostOf(page.url) && t.label === label && t.form === page.form && movesNoMoney(label, page)) {
+        ctx.oneTap = undefined;
+        return { sensitive: true };
+      }
+    }
     const r = await checkCommit({ runId: ctx.req.runId, store: ctx.store, intent: ctx.intent, approval: ctx.approval, formAtProposal: ctx.formAtProposal }, read, ctx.req.mode === "bench" ? label : undefined);
     if (r.ok) return { sensitive: true };
-    return { blocked: { blocked: true, message: `"${label}" commits a payment or an irreversible change and is blocked: ${r.reason}. If this is a link that only opens a page, use goto with its URL instead. If it submits a payment: fill the form, call propose_payment, and click again once it is approved.` } };
+    return { blocked: { blocked: true, message: `"${label}" commits a payment or an irreversible change and is blocked: ${r.reason}. If this is a link that only opens a page, use goto with its URL instead. If it submits a payment: fill the form, call propose_payment, and click again once it is approved.${ctx.req.mode !== "bench" ? " If it only books, registers or sends something and moves no money, call ask_to_commit first." : ""}` } };
   }
 
   const reportToUser = tool({
@@ -223,6 +238,31 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         return { success: r.success, message: r.message };
       }),
     }),
+
+    ...(ctx.req.mode !== "bench"
+      ? {
+          ask_to_commit: tool({
+            description:
+              "Live mode. Before a click that books, registers, signs up, applies, RSVPs or sends something and moves NO money: pass the button (id or selector from observe) and a short plain `what` (what it will do). Code asks the user in chat and tells you only whether they approved. If approved, click that button once, with the form unchanged. If not, do not click: finish needs_user or refused. Never for a payment: use propose_payment.",
+            inputSchema: z.object({ target: z.string(), what: z.string().max(300) }),
+            execute: step("ask_to_commit", async ({ target: ref, what }: { target: string; what: string }) => {
+              if (staleId(ref)) return STALE;
+              if (ctx.intent) return { approved: false, message: "A payment is in progress in this run; use propose_payment for money." };
+              const label = await labelFor(ctx.sessionId, ctx.elements, ref, ctx.mask);
+              if (label === undefined || !isCommitLabel(label)) return { approved: false, message: `"${ref}" is not a booking, registration or send button; click it directly or goto its page.` };
+              const page = await read();
+              if (!movesNoMoney(label, page)) return { approved: false, message: "This page shows money or the button names a payment. Use propose_payment; one-tap approval is only for commitments that move no money." };
+              if (!hasCredentialChannel()) return { approved: false, message: "There is no chat channel to ask the user. Do not click. Finish with status needs_user." };
+              const host = hostOf(page.url);
+              const text = `Your agent wants to click "${label.slice(0, 60)}" on ${host}: ${what.replace(/\s+/g, " ").trim().slice(0, 140)}. Reply YES to allow once, NO to stop.`;
+              const a = await credentialBroker().askYesNo({ userId: ctx.req.userId, text, ttlMs: ctx.commitAskTtlMs });
+              if (a === "no") return { approved: false, message: "The user did not approve. Do not click and do not retry. Finish with status needs_user or refused." };
+              ctx.oneTap = { runId: ctx.req.runId, host, label, form: page.form ?? "" };
+              return { approved: true, message: "Approved once. Click that button now, with the form unchanged." };
+            }),
+          }),
+        }
+      : {}),
 
     propose_payment: tool({
       description:
