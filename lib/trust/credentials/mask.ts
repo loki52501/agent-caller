@@ -11,12 +11,25 @@ export type PageMask = {
 
 export const emptyMask = (): PageMask => ({ selectors: () => [], usernames: [] });
 
-/** JS source that defines `val(e)` for page code: an input's value, or dots for a password or a filled selector. */
+/**
+ * Page-side `isCard(e)`: a card number, expiry or CVC input, by autocomplete="cc-*" or by a name, id, placeholder or label
+ * that says so. The user types the card into the live view themselves; no reader may return what they typed.
+ */
+export const CARD_FIELD_JS = `const isCard = (e) => {
+  if (!e || e.tagName !== 'INPUT') return false;
+  const ac = String((e.getAttribute && e.getAttribute('autocomplete')) || '').toLowerCase();
+  if (ac.indexOf('cc-') === 0) return true;
+  const hint = [e.name, e.id, e.placeholder, e.getAttribute && e.getAttribute('aria-label')].join(' ');
+  return /card[\\s_-]?(num|no\\b)|(^|[^a-z])cc([^a-z]|num|exp|cvc|cvv|csc|$)|cvc|cvv|cvn|csc|expir|security[\\s_-]?code|exp[\\s_-]?(date|month|year|mm|yy)/i.test(hint);
+};`;
+
+/** JS source that defines `isCard(e)` and `val(e)` for page code: an input's value, or dots for a password, a card field or a filled selector. */
 export function valueJs(mask?: PageMask): string {
   const sel = JSON.stringify(["input[type=password]", ...(mask?.selectors() ?? [])]);
-  return `const __masked = ${sel};
+  return `${CARD_FIELD_JS}
+const __masked = ${sel};
 const val = (e) => { const v = e.value; if (v === undefined || v === null || v === '') return v;
-  if (e.type === 'password') return '${DOTS}';
+  if (e.type === 'password' || isCard(e)) return '${DOTS}';
   for (const s of __masked) { try { if (e.matches(s)) return '${DOTS}'; } catch (x) {} }
   return v; };`;
 }

@@ -1,11 +1,11 @@
 // A tiny fake browser page behind Notte's sessions API. It runs the doer's own evaluate_js code against a small DOM,
 // so the readers' masking is tested for real. Supports the selector forms the readers use.
-type El = { tag: string; type?: string; id?: string; name?: string; value?: string; placeholder?: string; form?: string };
+type El = { tag: string; type?: string; id?: string; name?: string; value?: string; placeholder?: string; form?: string; autocomplete?: string };
 
 export const PAGE_USER = "al ice@x.test";
 export const PAGE_PASS = "p@ss w0rd: #$%";
 
-export function fakePage(opts: { host?: string; /** Which logins the site accepts; default: any. */ accept?: (user: string, pass: string) => boolean; /** A form with no password field, like a booking form. */ noPassword?: boolean } = {}) {
+export function fakePage(opts: { host?: string; /** Which logins the site accepts; default: any. */ accept?: (user: string, pass: string) => boolean; /** A form with no password field, like a booking form. */ noPassword?: boolean; /** A checkout: an amount, a card number and a cvc (autocomplete only), like a real pay form. */ checkout?: boolean } = {}) {
   const state = {
     host: opts.host ?? "bayrent.example",
     signedInAs: "",
@@ -17,9 +17,14 @@ export function fakePage(opts: { host?: string; /** Which logins the site accept
       { tag: "input", type: "password", id: "p", name: "pw", value: "", placeholder: "Password", form: "f" },
       { tag: "input", type: "submit", id: "go", value: "Log In", form: "f" },
       { tag: "input", id: "note", name: "note", value: "hello", placeholder: "Note", form: "g" },
+      ...(opts.checkout ? [
+        { tag: "input", id: "amount", name: "amount", value: "10.00", placeholder: "Amount", form: "f" },
+        { tag: "input", id: "cc", name: "cardnumber", value: "", placeholder: "Card number", form: "f" },
+        { tag: "input", id: "sec", name: "f7", value: "", autocomplete: "cc-csc", form: "f" },
+      ] : []),
     ].filter((e) => !(opts.noPassword && e.type === "password")) as El[],
   };
-  const attr = (e: El, n: string) => (n === "type" ? e.type : n === "id" ? e.id : n === "name" ? e.name : undefined);
+  const attr = (e: El, n: string) => (n === "type" ? e.type : n === "id" ? e.id : n === "name" ? e.name : n === "autocomplete" ? e.autocomplete : undefined);
   const test = (e: El, sel: string) => sel.split(",").some((raw) => {
     const m = /^([a-z]*)(#[\w-]+)?((?:\[[^\]]+\]|:not\(\[[^\]]+\]\))*)$/.exec(raw.trim());
     if (!m) return false;
