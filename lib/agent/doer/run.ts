@@ -14,7 +14,7 @@ import { pageSnapshot } from "../gatekeeper/snapshot";
 import { doerSystem } from "./prompt";
 import { buildDoerTools, type DoerCtx, type Vault } from "./tools";
 
-const MAX_STEPS = 45;
+const MAX_STEPS = 100;
 const APPROVED: GateDecision["state"][] = ["approved", "submitted", "receipt_ok", "receipt_mismatch"];
 
 export const runChore: RunChore = async (req, deps) => {

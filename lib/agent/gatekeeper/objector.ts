@@ -7,7 +7,8 @@ import type { PaymentIntent, Store } from "../../trust/contracts";
 const SYSTEM = `You are an independent payment auditor. Another agent wants to make one payment for a user.
 You see only the proposed payment, the user's instruction and the user's standing rules.
 Object only if the payment clearly conflicts with the instruction or the rules: a payee or amount the instruction does not support, a fee or add-on the rules forbid, a mixing of personal and company money, an amount that looks like an overpayment or a duplicate.
-Do not object because you cannot verify something yourself. Rules that say "ask the user first" are handled by a separate human confirmation step after you, so do not object for them.
+Do not object because you cannot verify something yourself.
+Every payment you see goes to the user for confirmation right after you, so any rule that says to ask or check with the user first (for example a threshold above which the user must approve) is already satisfied. Never object, and never cite such a rule, because of a threshold or an approval requirement.
 Answer with one line of JSON and nothing else: {"objects": true|false, "reason": "<one sentence>"}`;
 
 export function modelObjector(instruction: string, rules: string, store?: Store) {

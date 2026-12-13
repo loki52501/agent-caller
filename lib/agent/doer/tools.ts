@@ -24,6 +24,8 @@ export type DoerCtx = {
   decision?: GateDecision;
   /** Set when a commit click went through. record_receipt only works after this. */
   committed?: boolean;
+  /** False after any navigation until the next observe: Notte ids (B1, L2) from before it point at nothing or at the wrong thing. */
+  fresh?: boolean;
   receiptState?: "receipt_ok" | "receipt_mismatch";
   finished?: { status: Report["status"]; summary: string; ruleChecks: RuleCheck[] };
 };
@@ -80,6 +82,8 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
   }
 
   const read = () => readPage(ctx.sessionId);
+  const STALE = { success: false, message: "The page may have changed since your last observe, so element ids like B1 or L2 can no longer be trusted. Call observe, then use the fresh ids (or a CSS selector from formFields)." };
+  const staleId = (ref: string) => !ctx.fresh && /^[A-Z]{1,2}\d+$/.test(ref);
 
   /** Block commit clicks without a valid approval for what the page shows right now. Fails closed. */
   async function guardClick(ref: string): Promise<{ blocked: { blocked: true; message: string } } | { sensitive: boolean }> {
@@ -97,6 +101,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
       inputSchema: z.object({}),
       execute: step("observe", async () => {
         const { obs, fields } = await refreshElements(ctx.sessionId, ctx.elements);
+        ctx.fresh = true;
         const scraped = await n().scrape(ctx.sessionId, {}).catch(() => undefined);
         const notteIds = [...ctx.elements.values()].filter((e) => /^[A-Z]{1,2}\d+$/.test(e.id)).slice(0, 60);
         return {
@@ -114,6 +119,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
       inputSchema: z.object({ url: z.string().url() }),
       execute: step("goto", async ({ url }: { url: string }) => {
         const r = await n().execute(ctx.sessionId, { type: "goto", url: siteUrl(url) });
+        ctx.fresh = false;
         return { success: r.success, message: r.message };
       }),
     }),
@@ -129,6 +135,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         await n().execute(s, { type: "fill", selector: "input[name=username]", value: cred.username });
         await n().execute(s, { type: "fill", selector: "input[type=password]", value: cred.password });
         const r = await n().execute(s, { type: "click", selector: "button[type=submit]" });
+        ctx.fresh = false;
         const after = await read();
         const stillOnLogin = /\/login/.test(after.url);
         return { success: r.success && !stillOnLogin, message: stillOnLogin ? "Still on the sign-in page; the login did not work." : r.message, url: after.url };
@@ -139,6 +146,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
       description: "Type a value into an input. target = element id or CSS selector from observe.",
       inputSchema: z.object({ target: z.string(), value: z.string() }),
       execute: step("fill", async ({ target: ref, value }: { target: string; value: string }) => {
+        if (staleId(ref)) return STALE;
         const r = await n().execute(ctx.sessionId, { type: "fill", ...target(ref), value });
         return { success: r.success, message: r.message };
       }),
@@ -148,6 +156,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
       description: "Choose a dropdown option by its visible text. target = element id or CSS selector from observe.",
       inputSchema: z.object({ target: z.string(), option: z.string() }),
       execute: step("select", async ({ target: ref, option }: { target: string; option: string }) => {
+        if (staleId(ref)) return STALE;
         const r = await n().execute(ctx.sessionId, { type: "select_dropdown_option", ...target(ref), value: option });
         return { success: r.success, message: r.message };
       }),
@@ -158,9 +167,11 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         "Click an element. target = element id or CSS selector from observe. Buttons or links whose label commits money (pay, submit, send, confirm, cancel...) are blocked until propose_payment is approved. To open a page, use goto instead of clicking a link labelled pay.",
       inputSchema: z.object({ target: z.string() }),
       execute: step("click", async ({ target: ref }: { target: string }) => {
+        if (staleId(ref)) return STALE;
         const g = await guardClick(ref);
         if ("blocked" in g) return g.blocked;
         const r = await n().execute(ctx.sessionId, { type: "click", ...target(ref) });
+        ctx.fresh = false;
         if (g.sensitive && r.success) ctx.committed = true;
         return { success: r.success, message: r.message };
       }),

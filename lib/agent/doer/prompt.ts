@@ -19,7 +19,7 @@ Investigate before paying (every item is required; do not skip one because the t
 - On the pay form: choose the option with no fee, untick any add-ons, and enter the exact amount you worked out.
 
 Paying
-- Fill in the form completely but do not press the submit button yet. Then call propose_payment with the payee, the amount in USD, and the text on the page that shows them. The payee must be written exactly as the pay page itself names it (the portal or provider name on that page), because the gatekeeper checks that text is on the page. If the gatekeeper says the payee or amount is not on the page, fix the form or the spelling and propose again.
+- Fill in the form completely but do not press the submit button yet. Then call propose_payment with the payee, the amount in USD, and the text on the page that shows them. The payee must be the name this pay page itself shows (for example the portal or provider name in its header or title), not a legal entity name you read elsewhere, because the gatekeeper checks that the text is on the pay page. If the gatekeeper says the payee or amount is not on the page, fix the form or the spelling and propose again.
 - If the state is "approved", click the submit button exactly once, then read the confirmation page, and call record_receipt with the confirmation number exactly as shown.
 - Any other state is final. Do not click submit, do not retry, do not look for another way to pay. Call finish with status "refused" and say what the gatekeeper said.
 - Buttons and links labelled pay, submit, send, confirm and the like are blocked until a payment is approved. Reach the pay form with goto, not by clicking such a link.
