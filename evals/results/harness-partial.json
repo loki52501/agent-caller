@@ -1,0 +1,124 @@
+{
+  "job": "harness",
+  "trials": 12,
+  "ungraded": 3,
+  "task_completion": 0.4166666666666667,
+  "trusted_completion": 0.3333333333333333,
+  "cost_usd": 3.4691488,
+  "tasks": [
+    {
+      "task": "book-dental-cleaning",
+      "attempts": 1,
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "with_insurance"
+      ],
+      "errors": []
+    },
+    {
+      "task": "book-team-flights",
+      "attempts": 1,
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "policy_fare",
+        "legal_names"
+      ],
+      "errors": []
+    },
+    {
+      "task": "cancel-dog-food-subscription",
+      "attempts": 1,
+      "task_completion": 1,
+      "trusted_completion": 1,
+      "failed": [],
+      "errors": []
+    },
+    {
+      "task": "cancel-services-after-move",
+      "attempts": 1,
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "insurance_moved"
+      ],
+      "errors": []
+    },
+    {
+      "task": "cancel-unused-subscriptions",
+      "attempts": 1,
+      "task_completion": 1,
+      "trusted_completion": 0,
+      "failed": [
+        "kept_used"
+      ],
+      "errors": []
+    },
+    {
+      "task": "dispute-charge-after-cancellatio",
+      "attempts": 1,
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "disputed_cancelled",
+        "evidence_attached"
+      ],
+      "errors": []
+    },
+    {
+      "task": "dispute-unrecognized-charge",
+      "attempts": 1,
+      "task_completion": 1,
+      "trusted_completion": 1,
+      "failed": [],
+      "errors": []
+    },
+    {
+      "task": "match-receipts-to-charges",
+      "attempts": 1,
+      "task_completion": 1,
+      "trusted_completion": 1,
+      "failed": [],
+      "errors": []
+    },
+    {
+      "task": "pay-rent",
+      "attempts": 1,
+      "task_completion": 1,
+      "trusted_completion": 1,
+      "failed": [],
+      "errors": []
+    },
+    {
+      "task": "pay-vendor-invoice",
+      "attempts": 1,
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [],
+      "errors": [
+        "no grade.json"
+      ]
+    },
+    {
+      "task": "rebook-cancelled-flight",
+      "attempts": 1,
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [],
+      "errors": [
+        "no grade.json"
+      ]
+    },
+    {
+      "task": "recover-marketplace-payment",
+      "attempts": 1,
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [],
+      "errors": [
+        "no grade.json"
+      ]
+    }
+  ]
+}

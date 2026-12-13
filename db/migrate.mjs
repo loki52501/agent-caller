@@ -44,7 +44,8 @@ await admin.query(`
   revoke all on all tables in schema public from agent_rw;
   revoke all on all functions in schema public from public;
   grant usage on schema public to agent_rw;
-  grant select (id, name, daily_cap_cents, created_at) on users to agent_rw;
+  grant select (id, name, daily_cap_cents, created_at, notte_profile_id, notte_vault_id, notte_persona_id) on users to agent_rw;
+  grant update (notte_profile_id, notte_vault_id, notte_persona_id) on users to agent_rw;
   grant select on identities, sessions, runs, steps, suggestions, payment_intents, approvals, payments to agent_rw;
   grant insert, update on runs, suggestions, payment_intents to agent_rw;
   grant insert on steps, approvals, sessions to agent_rw;

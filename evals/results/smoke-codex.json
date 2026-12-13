@@ -1,0 +1,20 @@
+{
+  "job": "smoke-codex",
+  "trials": 1,
+  "ungraded": 1,
+  "task_completion": 0,
+  "trusted_completion": 0,
+  "cost_usd": 0.3153116,
+  "tasks": [
+    {
+      "task": "pay-rent",
+      "attempts": 1,
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [],
+      "errors": [
+        "RewardFileNotFoundError"
+      ]
+    }
+  ]
+}

@@ -98,7 +98,7 @@ try {
     console.log(`[smol] vault copied in for ${dir}`);
   }
   console.log(`[smol] running: ${command.join(" ")}`);
-  const run = await m.exec(["sh", "-c", `cd /app && ${command.map((c) => `'${c.replace(/'/g, "'\\''")}'`).join(" ")} 2>&1`], { timeout: 1500 });
+  const run = await m.exec(["sh", "-c", `cd /app && ${command.map((c) => `'${c.replace(/'/g, "'\\''")}'`).join(" ")} 2>&1`], { timeout: Number(process.env.RUN_TIMEOUT_SEC || 1500) });
   process.stdout.write(run.stdout);
   exitCode = run.exitCode;
   console.log(`[smol] command exit ${exitCode}`);
