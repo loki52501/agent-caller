@@ -162,7 +162,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
     }),
 
     needs_credentials: tool({
-      description: "Use when a sign-in page needs a username and password that the vault does not have. Pass the CSS selectors from observe's formFields: the username field, the password field, and the sign-in button if there is one. Code asks the user in chat and types the answer into the page; you never see it. You get back only credentials_filled (true or false) and a reason. If false, call finish with status needs_user.",
+      description: "Use when a sign-in page needs a username and password that the vault does not have. Pass the CSS selectors from observe's formFields: the username field, the password field, and the sign-in button if there is one. Code asks the user in chat and types the answer into the page; you never see it. Only for a form with a password field; never for booking, contact or details forms. You get back only credentials_filled (true or false) and a reason. If false because the page is not a sign-in form, carry on; otherwise call finish with status needs_user.",
       inputSchema: z.object({ userField: z.string(), passField: z.string(), submit: z.string().optional() }),
       execute: step("needs_credentials", (input: { userField: string; passField: string; submit?: string }) => needsCredentials(ctx, input)),
     }),

@@ -97,6 +97,17 @@ describe("needs_credentials", () => {
     expect(report.status).toBe("needs_user");
   });
 
+  it("a form with no password field (a booking form) is not a sign-in: nothing is asked and the run goes on", async () => {
+    page = fakePage({ noPassword: true });
+    const s = setup();
+    const { sent } = useChannel(() => []);
+    const out = (await s.call("needs_credentials", { userField: "#u", passField: "#note", submit: "#go" })) as { credentials_filled: boolean; reason: string };
+    expect(out.credentials_filled).toBe(false);
+    expect(out.reason).toMatch(/not a sign-in/);
+    expect(sent).toEqual([]);
+    expect((await buildReport(s.ctx)).status).not.toBe("needs_user");
+  });
+
   it("refuses the password for a field that is not a password input", async () => {
     const s = setup();
     useChannel((code) => [reply(code)]);
@@ -157,5 +168,15 @@ describe("needs_credentials", () => {
     useChannel((code) => [reply(code)]);
     expect(await needsCredentials(s.ctx, { userField: "#u", passField: "#p" })).toEqual({ credentials_filled: true, reason: "filled" });
     expect(page.state.submits).toBe(1); // no submit selector: Enter was pressed
+  });
+});
+
+describe("report status for chores without a payment", () => {
+  it("a booking that proposed no payment may finish done; one that proposed a payment needs a verified receipt", async () => {
+    const s = setup();
+    s.ctx.finished = { status: "done", summary: "Booked Tue 9:30, confirmation BL-1.", ruleChecks: [] };
+    expect((await buildReport(s.ctx)).status).toBe("done");
+    s.ctx.intent = { payee: "Mission Dental", amountCents: 2500 } as DoerCtx["intent"];
+    expect((await buildReport(s.ctx)).status).toBe("failed");
   });
 });

@@ -111,8 +111,11 @@ export async function needsCredentials(ctx: DoerCtx, input: CredentialsInput): P
     ctx.loginRefused = reason;
     return { credentials_filled: false, reason };
   };
-  if (!hasCredentialChannel()) return fail("no chat channel");
   const sid = ctx.sessionId;
+  // A form without a password field (booking, contact, checkout details) is not a sign-in: fill it with fill, and keep going.
+  if (!(await showsPassword(sid)))
+    return { credentials_filled: false, reason: "This page has no password field, so it is not a sign-in form. Nothing was asked. Fill its fields with fill and carry on with the chore." };
+  if (!hasCredentialChannel()) return fail("no chat channel");
   const host = await liveHost(sid);
   if (!host) return fail("no page");
   const fields: CredFields = { user: input.userField, pass: input.passField, ...(input.submit ? { submit: input.submit } : {}) };

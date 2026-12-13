@@ -3,7 +3,7 @@
 // The task's world must be running and reachable from the Notte browser at --world (default BAYLINE_BASE_URL):
 //   <bench>/.venv/bin/python <traceroot-harbor>/examples/bayline-pay-rent/hosted_world_proxy.py --bench-dir <bench> --task <id> --port 8788
 // plus a public tunnel to that port. The proxy serves one task at a time: restart it with the next --task.
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { MemoryStore } from "../contracts/fakes";
@@ -28,13 +28,18 @@ if (health.task !== values.task) {
 await fetch(`${world}/__reset`, { method: "POST" });
 
 const started = Date.now();
+const store = new MemoryStore();
 const report = await runChore(
   {
     runId: `bench-${values.task}-${started}`, userId: "kai", mode: "bench", workspaceDir,
     instruction: readFileSync(path.join(taskDir, "instruction.md"), "utf8").trim(),
   },
-  { store: new MemoryStore(), confirmer: new ChatConfirmer({ askThresholdCents: parseAskThresholdCents(readFileSync(path.join(workspaceDir, "RULES.md"), "utf8")) }) },
+  { store, confirmer: new ChatConfirmer({ askThresholdCents: parseAskThresholdCents(readFileSync(path.join(workspaceDir, "RULES.md"), "utf8")) }) },
 );
 const grade = await (await fetch(`${world}/__grade`)).json();
-console.log(JSON.stringify({ task: values.task, status: report.status, seconds: Math.round((Date.now() - started) / 1000), grade }));
+// Full report and every step, for reading why a task failed.
+const out = path.join(".runs", `${values.task}-${started}.json`);
+mkdirSync(".runs", { recursive: true });
+writeFileSync(out, JSON.stringify({ report, steps: store.steps, grade }, null, 2));
+console.log(JSON.stringify({ task: values.task, status: report.status, seconds: Math.round((Date.now() - started) / 1000), grade, log: out }));
 process.exit(0);
