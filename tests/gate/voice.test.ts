@@ -115,6 +115,17 @@ describe("voice confirmer", () => {
     expect(await pending).toEqual({ ok: false, why: "no_answer" });
   });
 
+  it("an answered call is not cut off by the ring timer, and the passcode still approves", async () => {
+    vi.useFakeTimers();
+    const { deps, start } = setup({ noAnswerMs: 45000 });
+    const { pending, token } = await start();
+    await vi.advanceTimersByTimeAsync(20000);
+    await onAnswer({ token, form: {} }, deps);
+    await vi.advanceTimersByTimeAsync(40000);
+    await onGather({ token, form: { Digits: "4821" } }, deps);
+    expect(await pending).toEqual({ ok: true });
+  });
+
   it("a failed Twilio REST call refuses with no_answer", async () => {
     const { store } = setup();
     const rejecting = (async () => new Response("{}", { status: 401 })) as unknown as typeof fetch;

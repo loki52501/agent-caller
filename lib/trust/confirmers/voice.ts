@@ -10,7 +10,10 @@ export type VoiceConfirmerOptions = {
   to: string;
   publicBaseUrl: string;
   fetch?: typeof fetch;
+  /** Ringing longer than this, unanswered, is a refusal. */
   noAnswerMs?: number;
+  /** Hard cap on the whole call, answered or not. */
+  maxCallMs?: number;
 };
 
 export class VoiceConfirmer implements Confirmer {
@@ -19,10 +22,13 @@ export class VoiceConfirmer implements Confirmer {
   }
 
   async confirm(intent: PaymentIntent): Promise<ConfirmResult> {
-    const { twilio, to, noAnswerMs = 45_000 } = this.opts;
+    const { twilio, to, noAnswerMs = 45_000, maxCallMs = 180_000 } = this.opts;
     const base = this.opts.publicBaseUrl.replace(/\/$/, "");
     const { call, result } = registerCall(intent);
-    const timer = setTimeout(() => call.settle({ ok: false, why: "no_answer" }), noAnswerMs);
+    const ringTimer = setTimeout(() => {
+      if (call.state === "ringing") call.settle({ ok: false, why: "no_answer" });
+    }, noAnswerMs);
+    const capTimer = setTimeout(() => call.settle({ ok: false, why: "no_answer" }), maxCallMs);
     placeCall(twilio, {
       to,
       twimlUrl: `${base}/api/voice/answer?token=${call.token}`,
@@ -31,7 +37,8 @@ export class VoiceConfirmer implements Confirmer {
     try {
       return await result;
     } finally {
-      clearTimeout(timer);
+      clearTimeout(ringTimer);
+      clearTimeout(capTimer);
     }
   }
 }
