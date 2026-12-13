@@ -17,7 +17,8 @@ import { pageSnapshot } from "../gatekeeper/snapshot";
 import { isBindable } from "../../trust/confirmers/chat";
 import { chatPoster } from "./chat";
 import { siteUrlsFrom } from "./login";
-import { mistakeReport, retryPrompt, shouldRetry, tapSteps } from "./mistakes";
+import { postToKai } from "./chat";
+import { mistakeReport, retryPrompt, shouldRetry, submittedActions, tapSteps } from "./mistakes";
 import { doerSystem } from "./prompt";
 import { buildDoerTools, type DoerCtx, type Vault } from "./tools";
 
@@ -66,6 +67,7 @@ export const runChore: RunChore = async (req, deps) => {
       });
     let report: Report | undefined;
     let prompt = req.instruction;
+    const done: string[] = [];
     try {
       for (let attempt = 1; ; attempt++) {
         attemptSteps.length = 0;
@@ -94,8 +96,12 @@ export const runChore: RunChore = async (req, deps) => {
         }
         const mistakes = mistakeReport(attemptSteps, report);
         await store.recordStep({ runId: req.runId, kind: "reasoning", persona: "doer", tool: "retry", input: { failedAttempt: attempt }, output: { mistakes } });
-        prompt = retryPrompt(req.instruction, attempt + 1, mistakes);
+        done.push(...submittedActions(attemptSteps));
+        prompt = retryPrompt(req.instruction, attempt + 1, mistakes, done);
       }
+      // Bench: Kai must always get a final report, also when the run stops early (needs_user, refused, a crash).
+      if (req.mode === "bench" && report && !ctx.reportedOnce)
+        await postToKai(ctx, report.summary.slice(0, 1500)).catch(() => undefined);
     } finally {
       await stopSession(sessionId);
       await flushTraces();

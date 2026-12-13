@@ -26,12 +26,33 @@ export function mistakeReport(steps: Step[], report: Report): string[] {
   return [...new Set(out)].slice(-20);
 }
 
-export function retryPrompt(instruction: string, attempt: number, mistakes: string[]): string {
+/**
+ * Forms the attempt really submitted (a button click that worked, with the fields filled before it) and reports it
+ * sent. A retry must not send them again: a second money request or message is a new mistake.
+ */
+export function submittedActions(steps: Step[]): string[] {
+  const out: string[] = [];
+  let fills: string[] = [];
+  for (const s of steps) {
+    const i = (s.input ?? {}) as Record<string, unknown>;
+    const o = (s.output ?? {}) as Record<string, unknown>;
+    if (s.tool === "goto") fills = [];
+    else if ((s.tool === "fill" || s.tool === "select") && o.success === true) fills.push(`${String(i.target)}=${short(i.value ?? i.option, 60)}`);
+    else if (s.tool === "click" && o.success === true && fills.length && /^B\d+$|button|submit/i.test(String(i.target))) {
+      const label = /text label: (.+)$/.exec(String(o.message))?.[1] ?? "a button";
+      out.push(`Submitted "${label}" with ${fills.join(", ")}`);
+      fills = [];
+    } else if (s.tool === "report_to_user" && o.ok === true) out.push(`Sent the user a final report: ${short(o.sent, 200)}`);
+  }
+  return out.slice(-15);
+}
+
+export function retryPrompt(instruction: string, attempt: number, mistakes: string[], done: string[] = []): string {
   return `${instruction}
 
 This is attempt ${attempt} of ${MAX_ATTEMPTS}. The previous attempt failed. These are the recorded facts about what went wrong:
 - ${mistakes.join("\n- ")}
-
+${done.length ? `\nThese were really submitted in earlier attempts and are still in effect. Never submit the same thing again. If one was wrong, do not redo it: fix it only if the site offers a way (cancel or edit), and say so honestly in your report:\n- ${done.join("\n- ")}\n` : ""}
 Try a different approach for whatever failed: another page, another selector, another order of steps. Do not repeat the same failing action. What you learned on pages you already read is still true. The browser is still open where the last attempt left it, so start with observe.`;
 }
 

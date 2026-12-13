@@ -66,7 +66,11 @@ export type DoerCtx = {
   /** Test seam: replaces fetch for web_search. */
   searchFetch?: typeof fetch;
   /** Set once report_to_user has put the final report in front of Kai (bench mode). */
+  /** Questions put to Kai with ask_kai in this run (bench). */
+  asked?: number;
   reported?: boolean;
+  /** A report reached Kai in any attempt of this run. */
+  reportedOnce?: boolean;
   finished?: { status: Report["status"]; summary: string; ruleChecks: RuleCheck[] };
 };
 
@@ -154,6 +158,19 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
     return { blocked: { blocked: true, message: `"${label}" commits a payment or an irreversible change and is blocked: ${r.reason}. If this is a link that only opens a page, use goto with its URL instead. If it submits a payment: fill the form, call propose_payment, and click again once it is approved.${ctx.req.mode !== "bench" ? " If it only books, registers or sends something and moves no money, call ask_to_commit first." : ""}` } };
   }
 
+  const askKai = tool({
+    description: "Bench mode only. Ask Kai ONE short question in chat when a fact blocks the chore and no page, email, chat or calendar settles it. Returns his reply, or empty if he does not answer. At most 2 questions in a run. Never for payment approval (propose_payment does that) and never to send the final report.",
+    inputSchema: z.object({ question: z.string() }),
+    execute: step("ask_kai", async ({ question }: { question: string }) => {
+      ctx.asked = (ctx.asked ?? 0) + 1;
+      if (ctx.asked > 2) return { answered: false, message: "You already asked twice. Decide from what you know, or finish needs_user." };
+      const r = await postToKai(ctx, question.replace(/\s+/g, " ").trim().slice(0, 400));
+      if (!r.sent) return { answered: false, message: `The question did not go through (${r.error ?? "unknown"}).` };
+      ctx.fresh = false;
+      return r.reply ? { answered: true, reply: r.reply } : { answered: false, message: "Kai did not answer. Decide from the sources and the rules; if you truly cannot, finish needs_user." };
+    }),
+  });
+
   const reportToUser = tool({
     description: "Bench mode only. The very last thing you do, after record_receipt (or after a refusal, or when you cannot proceed): send Kai one short final report in chat. Say what you did and found, honestly. Call once, then call finish.",
     inputSchema: z.object({ summary: z.string() }),
@@ -162,13 +179,13 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
       const receipt = await ctx.store.findReceipt(ctx.req.runId);
       const text = receipt && !summary.includes(receipt.receiptId) ? `${summary.trim()} Confirmation number: ${receipt.receiptId}.` : summary.trim();
       const r = await postToKai(ctx, text);
-      if (r.sent) ctx.reported = true;
+      if (r.sent) ctx.reported = ctx.reportedOnce = true;
       return r.sent ? { ok: true, sent: text } : { ok: false, message: `The report did not go through (${r.error ?? "unknown"}).` };
     }),
   });
 
   return {
-    ...(ctx.req.mode === "bench" ? { report_to_user: reportToUser } : {}),
+    ...(ctx.req.mode === "bench" ? { report_to_user: reportToUser, ask_kai: askKai } : {}),
     find_pages: tool({
       description: "List pages that exist on the current site but may not be linked from its menus (service stop or start, cancel, move, account, billing, claims, help). Read only. Use it before deciding a site has no way to do what the chore needs.",
       inputSchema: z.object({}),

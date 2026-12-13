@@ -114,6 +114,17 @@ async function liveHost(sessionId: string): Promise<string | undefined> {
   return parseEvaluated<{ host?: string }>(await evalRaw(sessionId, `(() => JSON.stringify({ host: location.host }))()`))?.host || undefined;
 }
 
+/** The vault.json key for the page's site, from its host or its /s/<site>/ path (the benchmark world), if one is saved. */
+async function savedLoginFor(ctx: DoerCtx): Promise<string | undefined> {
+  const loc = parseEvaluated<{ host?: string; path?: string }>(await evalRaw(ctx.sessionId, `(() => JSON.stringify({ host: location.host, path: location.pathname }))()`));
+  const names = [/^\/s\/([\w-]+)/.exec(loc?.path ?? "")?.[1], loc?.host].filter((x): x is string => Boolean(x));
+  for (const n of names) {
+    const e = vaultEntry(ctx, n);
+    if (e) return Object.keys(ctx.vault.sites).find((k) => ctx.vault.sites[k] === e);
+  }
+  return undefined;
+}
+
 /** The password goes only into an input[type=password]; the username into another input; the submit control sits in the password's form. */
 async function fieldsAreSafe(sessionId: string, f: CredFields): Promise<boolean> {
   const code = `(() => {
@@ -137,6 +148,8 @@ export async function needsCredentials(ctx: DoerCtx, input: CredentialsInput): P
   // A form without a password field (booking, contact, checkout details) is not a sign-in: fill it with fill, and keep going.
   if (!(await showsPassword(sid)))
     return { credentials_filled: false, reason: "This page has no password field, so it is not a sign-in form. Nothing was asked. Fill its fields with fill and carry on with the chore." };
+  const saved = await savedLoginFor(ctx);
+  if (saved) return { credentials_filled: false, reason: `A login for this site is saved. Call login with site "${saved}" instead; nobody was asked.` };
   if (!hasCredentialChannel()) return fail("no chat channel");
   const host = await liveHost(sid);
   if (!host) return fail("no page");
