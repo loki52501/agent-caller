@@ -8,6 +8,8 @@ import { model } from "../../llm";
 import { notte, stopSession } from "../../notte";
 import { flushTraces, getCurrentTraceId, initTracing, observe, updateCurrentTrace } from "../../tracing";
 import type { GateDecision, PaymentIntent, Report, RunChore, Step } from "../../trust/contracts";
+import { credentialBroker } from "../../trust/credentials/channel";
+import { emptyMask } from "../../trust/credentials/mask";
 import { runGate } from "../gatekeeper/decide";
 import { modelObjector } from "../gatekeeper/objector";
 import { pageSnapshot } from "../gatekeeper/snapshot";
@@ -32,11 +34,12 @@ export const runChore: RunChore = async (req, deps) => {
     });
     const sessionId = s.session_id;
     updateCurrentTrace({ metadata: { notteSessionId: sessionId, traceId: getCurrentTraceId() } });
-    const ctx: DoerCtx = { req, sessionId, store, elements: new Map(), vault };
+    const mask = { ...emptyMask(), selectors: () => credentialBroker().maskSelectors(req.runId) };
+    const ctx: DoerCtx = { req, sessionId, store, elements: new Map(), vault, mask };
     const gate = (intent: PaymentIntent) =>
       runGate(intent, {
         store, confirmer: deps.confirmer, limits: config.trust,
-        snapshot: () => pageSnapshot(sessionId),
+        snapshot: () => pageSnapshot(sessionId, mask),
         objector: modelObjector(req.instruction, rules, store),
       });
     let report: Report | undefined;
@@ -53,7 +56,7 @@ export const runChore: RunChore = async (req, deps) => {
             system: doerSystem({ rules, sites, lessons }),
             prompt,
             tools: buildDoerTools(ctx, gate),
-            stopWhen: [stepCountIs(MAX_STEPS), hasToolCall("finish")],
+            stopWhen: [stepCountIs(MAX_STEPS), hasToolCall("finish"), () => ctx.loginRefused !== undefined],
             onStepFinish: async (st) => {
               if (st.text) await store.recordStep({ runId: req.runId, kind: "reasoning", persona: "doer", output: st.text });
             },
@@ -78,7 +81,7 @@ export const runChore: RunChore = async (req, deps) => {
   });
 };
 
-async function buildReport(ctx: DoerCtx, error?: string): Promise<Report> {
+export async function buildReport(ctx: DoerCtx, error?: string): Promise<Report> {
   const { req, intent, decision, finished } = ctx;
   const receipt = await ctx.store.findReceipt(req.runId);
   const base = { runId: req.runId, ruleChecks: finished?.ruleChecks ?? [], ...(decision ? { gate: ctx.receiptState ? { ...decision, state: ctx.receiptState } : decision } : {}) };
@@ -96,6 +99,7 @@ async function buildReport(ctx: DoerCtx, error?: string): Promise<Report> {
     return { ...common, status: "done", summary: finished?.summary ?? `Paid ${receipt.payee}, receipt ${receipt.receiptId}.`, payment: receipt };
   if (decision && !APPROVED.includes(decision.state))
     return { ...common, status: "refused", summary: `${finished?.summary ?? "The gate refused the payment."} (gate: ${decision.state}: ${decision.reasons.join(" ")})` };
+  if (ctx.loginRefused) return { ...common, status: "needs_user", summary: `The login could not be filled in (${ctx.loginRefused}). Kai needs to sign in or try again.` };
   if (error || !finished) return { ...common, status: "failed", summary: error ?? "Stopped without finishing." };
   const status = finished.status === "done" ? "failed" : finished.status; // "done" without a verified receipt is not done
   return { ...common, status, summary: finished.status === "done" ? `Claimed done without a verified receipt. ${finished.summary}` : finished.summary, ...(receipt ? { payment: receipt } : {}) };

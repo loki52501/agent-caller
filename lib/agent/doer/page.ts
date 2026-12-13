@@ -1,6 +1,7 @@
 // The doer's reads of the live page through Notte. The doer's own view: it can click, so it never decides alone what is "current".
 import { notte } from "../../notte";
-import { LIST_FIELDS } from "./fields";
+import { hide, valueJs, type PageMask } from "../../trust/credentials/mask";
+import { listFieldsJs } from "./fields";
 
 export type Element = { id: string; type: string; label: string };
 /** form: every form control's state (value, checked, selected), passwords left out. Locks the whole form at approval time. */
@@ -24,17 +25,21 @@ export function parseEvaluated<T>(raw: string | undefined): T | undefined {
   }
 }
 
-const READ_PAGE = `(() => JSON.stringify({
-  url: location.href,
-  text: document.body.innerText,
-  amount: (document.querySelector('#amount, input[name=amount]') || {}).value ?? null,
-  form: JSON.stringify([...document.querySelectorAll('input:not([type=hidden]):not([type=password]),select,textarea')].map((e) =>
-    [e.name || e.id, e.type === 'radio' || e.type === 'checkbox' ? (e.checked ? 'on:' + e.value : 'off:' + e.value) : e.value])),
-}))()`;
+const readPageJs = (mask?: PageMask) => `(() => {
+  ${valueJs(mask)}
+  const amt = document.querySelector('#amount, input[name=amount]');
+  return JSON.stringify({
+    url: location.href,
+    text: document.body.innerText,
+    amount: amt ? val(amt) ?? null : null,
+    form: JSON.stringify([...document.querySelectorAll('input:not([type=hidden]):not([type=password]),select,textarea')].map((e) =>
+      [e.name || e.id, e.type === 'radio' || e.type === 'checkbox' ? (e.checked ? 'on:' + e.value : 'off:' + e.value) : val(e)])),
+  });
+})()`;
 
-export async function readPage(sessionId: string): Promise<PageRead> {
-  const v = parseEvaluated<PageRead>(await evalRaw(sessionId, READ_PAGE));
-  return v ?? { url: "", text: "", amount: null };
+export async function readPage(sessionId: string, mask?: PageMask): Promise<PageRead> {
+  const v = parseEvaluated<PageRead>(await evalRaw(sessionId, readPageJs(mask)));
+  return hide(mask, v ?? { url: "", text: "", amount: null });
 }
 
 /** "2,450.00" or "$2450" -> 245000. Anything else -> -1 (never equals a real intent). */
@@ -43,20 +48,20 @@ export function parseCents(s: string | null | undefined): number {
   return /^\d+(\.\d{1,2})?$/.test(t) ? Math.round(Number(t) * 100) : -1;
 }
 
-export async function refreshElements(sessionId: string, elements: Map<string, Element>) {
+export async function refreshElements(sessionId: string, elements: Map<string, Element>, mask?: PageMask) {
   const n = notte().sessions;
   // Sequential on purpose: two page operations at once on one session can step on each other.
   const obs = await n.observe(sessionId, {});
-  const js = await n.execute(sessionId, { type: "evaluate_js", code: LIST_FIELDS }).catch((e) => ({ success: false, message: String(e), data: undefined }));
+  const js = await n.execute(sessionId, { type: "evaluate_js", code: listFieldsJs(mask) }).catch((e) => ({ success: false, message: String(e), data: undefined }));
   elements.clear();
   for (const a of (obs.space?.interaction_actions ?? []) as Array<Record<string, string>>) {
     const label = a.text_label || a.accessible_name || a.description || "";
-    elements.set(a.id, { id: a.id, type: a.type, label: label.replace(/\s+/g, " ").slice(0, 120) });
+    elements.set(a.id, { id: a.id, type: a.type, label: hide(mask, label.replace(/\s+/g, " ").slice(0, 120)) });
   }
   let fields: Array<{ selector: string; type: string; label: string; value: string }> = [];
   try {
     const raw = (js?.data as { markdown?: string } | undefined)?.markdown;
-    fields = raw ? JSON.parse(raw) : [];
+    fields = raw ? hide(mask, JSON.parse(raw)) : [];
   } catch {}
   for (const f of fields) elements.set(f.selector, { id: f.selector, type: f.type, label: f.label });
   return { obs, fields };
@@ -66,14 +71,14 @@ export async function refreshElements(sessionId: string, elements: Map<string, E
 export const target = (ref: string) => (/^[A-Z]{1,2}\d+$/.test(ref) ? { id: ref } : { selector: ref });
 
 /** Label of the element a click would hit. undefined = we could not tell (treated as sensitive). */
-export async function labelFor(sessionId: string, elements: Map<string, Element>, ref: string): Promise<string | undefined> {
-  if (!elements.has(ref)) await refreshElements(sessionId, elements);
+export async function labelFor(sessionId: string, elements: Map<string, Element>, ref: string, mask?: PageMask): Promise<string | undefined> {
+  if (!elements.has(ref)) await refreshElements(sessionId, elements, mask);
   const known = elements.get(ref);
   if (known) return known.label;
   if (/^[A-Z]{1,2}\d+$/.test(ref)) return undefined;
   const raw = await evalRaw(
     sessionId,
-    `(() => { const e = document.querySelector(${JSON.stringify(ref)}); return e ? (e.value || e.innerText || e.getAttribute('aria-label') || '').trim() : null; })()`,
+    `(() => { ${valueJs(mask)} const e = document.querySelector(${JSON.stringify(ref)}); return e ? (val(e) || e.innerText || e.getAttribute('aria-label') || '').trim() : null; })()`,
   );
-  return raw && raw !== "null" ? raw.replace(/^"|"$/g, "") : undefined;
+  return raw && raw !== "null" ? hide(mask, raw.replace(/^"|"$/g, "")) : undefined;
 }

@@ -8,7 +8,9 @@ import { isSensitiveLabel } from "../../trust/policy";
 import { makeIntent } from "../../trust/intent";
 import { checkReceipt } from "../../trust/receipt";
 import type { Approval, ChoreRequest, GateDecision, PaymentIntent, Report, RuleCheck, Store } from "../../trust/contracts";
+import { hide, type PageMask } from "../../trust/credentials/mask";
 import { checkCommit } from "./commit-gate";
+import { needsCredentials } from "./login";
 import { evalRaw, labelFor, parseEvaluated, readPage, refreshElements, target, type Element } from "./page";
 
 export type Vault = { sites: Record<string, { url: string; username: string; password: string; loginUrl?: string }> };
@@ -21,6 +23,10 @@ export type DoerCtx = {
   store: Store;
   elements: Map<string, Element>;
   vault: Vault;
+  /** What readers hide after a login typed in by code. */
+  mask: PageMask;
+  /** Set when a login request did not end in a fill. The run then ends with status needs_user. */
+  loginRefused?: string;
   intent?: PaymentIntent;
   approval?: Approval;
   formAtProposal?: string;
@@ -56,7 +62,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
     let s = JSON.stringify(v);
     if (s === undefined) return v;
     for (const p of secrets) s = s.split(p).join("[redacted]");
-    return JSON.parse(s);
+    return hide(ctx.mask, JSON.parse(s));
   };
 
   // One browser session: tool calls the model issues in parallel run one after another.
@@ -84,13 +90,13 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
     });
   }
 
-  const read = () => readPage(ctx.sessionId);
+  const read = () => readPage(ctx.sessionId, ctx.mask);
   const STALE = { success: false, message: "The page may have changed since your last observe, so element ids like B1 or L2 can no longer be trusted. Call observe, then use the fresh ids (or a CSS selector from formFields)." };
   const staleId = (ref: string) => !ctx.fresh && /^[A-Z]{1,2}\d+$/.test(ref);
 
   /** Block commit clicks without a valid approval for what the page shows right now. Fails closed. */
   async function guardClick(ref: string): Promise<{ blocked: { blocked: true; message: string } } | { sensitive: boolean }> {
-    const label = await labelFor(ctx.sessionId, ctx.elements, ref);
+    const label = await labelFor(ctx.sessionId, ctx.elements, ref, ctx.mask);
     if (label === undefined) return { blocked: { blocked: true, message: `No element matches "${ref}". Use an id or selector exactly as listed by observe.` } };
     if (!isSensitiveLabel(label)) return { sensitive: false };
     const r = await checkCommit({ runId: ctx.req.runId, store: ctx.store, intent: ctx.intent, approval: ctx.approval, formAtProposal: ctx.formAtProposal }, read);
@@ -103,7 +109,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
       description: "Look at the current page: URL, readable text, interactive elements (ids like B1, I2) and form fields (CSS selectors).",
       inputSchema: z.object({}),
       execute: step("observe", async () => {
-        const { obs, fields } = await refreshElements(ctx.sessionId, ctx.elements);
+        const { obs, fields } = await refreshElements(ctx.sessionId, ctx.elements, ctx.mask);
         ctx.fresh = true;
         const scraped = await n().scrape(ctx.sessionId, {}).catch(() => undefined);
         const notteIds = [...ctx.elements.values()].filter((e) => /^[A-Z]{1,2}\d+$/.test(e.id)).slice(0, 60);
@@ -132,7 +138,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
       inputSchema: z.object({ site: z.string() }),
       execute: step("login", async ({ site }: { site: string }) => {
         const cred = ctx.vault.sites[site.toLowerCase()];
-        if (!cred) return { success: false, message: `No saved login for "${site}". Known sites: ${Object.keys(ctx.vault.sites).join(", ")}` };
+        if (!cred) return { success: false, message: `No saved login for "${site}". Known sites: ${Object.keys(ctx.vault.sites).join(", ") || "none"}. If its sign-in page asks for a login you do not have, call needs_credentials with the selectors of its fields.` };
         const s = ctx.sessionId;
         const root = cred.url.replace(/\/$/, "");
         const hasPassword = async () => parseEvaluated<boolean>(await evalRaw(s, SHOWS_PASSWORD)) === true;
@@ -154,6 +160,12 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         const stillOnLogin = await hasPassword();
         return { success: r.success && !stillOnLogin, message: stillOnLogin ? "A password field is still showing; the login did not work." : r.message, url: (await read()).url };
       }),
+    }),
+
+    needs_credentials: tool({
+      description: "Use when a sign-in page needs a username and password that the vault does not have. Pass the CSS selectors from observe's formFields: the username field, the password field, and the sign-in button if there is one. Code asks the user in chat and types the answer into the page; you never see it. You get back only credentials_filled (true or false) and a reason. If false, call finish with status needs_user.",
+      inputSchema: z.object({ userField: z.string(), passField: z.string(), submit: z.string().optional() }),
+      execute: step("needs_credentials", (input: { userField: string; passField: string; submit?: string }) => needsCredentials(ctx, input)),
     }),
 
     fill: tool({
