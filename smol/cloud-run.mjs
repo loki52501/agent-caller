@@ -9,6 +9,7 @@
 // - The VM gets the committed code only (git archive of HEAD): no .env, no node_modules.
 // - The VM is deleted when the command ends, unless --keep is given.
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { Machine } from "smolmachines";
 
 const argv = process.argv.slice(2);
@@ -20,9 +21,12 @@ if (command.length === 0) {
   process.exit(1);
 }
 const keep = flags.includes("--keep");
-// --with-db: start the database tunnel inside the VM, so the agent writes to the team's Postgres.
+// --with-db: give the VM the team's Store and Memory over HTTPS (store/rpc-server.ts in the database machine).
+// A smol machine cannot open a WebSocket to another machine, so the Postgres tunnel is not an option in here.
 const withDb = flags.includes("--with-db");
 const extraHosts = flags.flatMap((f, i) => (f === "--allow-host" ? [flags[i + 1]] : []));
+// --vault <workspace dir>: copy that workspace's vault.json in. It is ignored by git, so the code archive does not carry it.
+const vaultDirs = flags.flatMap((f, i) => (f === "--vault" ? [flags[i + 1]] : []));
 
 const conn = { target: "cloud", apiKey: need("SMOLMACHINES_API_KEY"), baseUrl: process.env.SMOLMACHINES_BASE_URL || undefined };
 function need(k) {
@@ -41,7 +45,7 @@ const secrets = [
 ].filter(([, envVar]) => process.env[envVar]);
 
 const credentials = secrets.map(([name, envVar, host]) => ({ name: `agent-caller-${name}`, envVar, hosts: [host], value: process.env[envVar] }));
-const allowHosts = [...new Set(["registry.npmjs.org", ...secrets.map(([, , host]) => host), ...extraHosts])];
+const allowHosts = [...new Set(["registry.npmjs.org", ...(process.env.TELEGRAM_BOT_TOKEN ? ["api.telegram.org"] : []), ...secrets.map(([, , host]) => host), ...extraHosts])];
 
 const plain = {};
 for (const k of ["LLM_PROVIDER", "LLM_MODEL", "MAX_PER_PAYMENT_USD", "MAX_DAILY_USD", "ALLOWED_PAYEES", "APPROVAL_TIMEOUT_SEC", "TRACEROOT_HOST_URL"]) {
@@ -49,9 +53,11 @@ for (const k of ["LLM_PROVIDER", "LLM_MODEL", "MAX_PER_PAYMENT_USD", "MAX_DAILY_
 }
 plain.NOTTE_SDK_DISABLE_VERSION_CHECK = "1";
 if (withDb) {
-  // The limited agent_rw login. It is not an HTTP key, so it cannot be a placeholder; it can only do what that role may do.
-  for (const k of ["SMOLMACHINES_BASE_URL", "SMOL_DATABASE_URL_AGENT", "PASSCODE_PEPPER"]) plain[k] = need(k);
+  const db = await Machine.connect("agent-caller-db", conn);
+  plain.STORE_RPC_URL = db.endpoint(8080, "rpc").httpUrl;
 }
+// Not HTTP header keys, so they cannot be placeholders. The Telegram token rides in the URL path.
+for (const k of ["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "CONFIRMER", "DEMO_WORKSPACE", "AGENT_USER"]) if (process.env[k]) plain[k] = process.env[k];
 
 const name = `agent-caller-run-${Date.now().toString(36)}`;
 console.log(`[smol] creating ${name}`);
@@ -87,13 +93,9 @@ try {
   console.log(`[smol] npm ci exit ${install.exitCode} ${install.stdout.trim().slice(-300)}`);
   if (install.exitCode !== 0) throw new Error("npm ci failed inside the machine");
 
-  if (withDb) {
-    const dbInstall = await m.exec(["sh", "-c", "cd /app/db && npm ci --omit=optional --no-audit --no-fund --loglevel=error 2>&1 | tail -3"], { timeout: 300 });
-    if (dbInstall.exitCode !== 0) throw new Error(`db tools install failed: ${dbInstall.stdout.slice(-200)}`);
-    await m.exec(["sh", "-c", "cd /app/db && nohup node tunnel.mjs >/tmp/tunnel.log 2>&1 &"]);
-    const up = await m.exec(["sh", "-c", "for i in $(seq 1 20); do nc -z 127.0.0.1 55433 && exit 0; sleep 1; done; cat /tmp/tunnel.log; exit 1"]);
-    console.log(up.exitCode === 0 ? "[smol] database tunnel is up inside the VM" : `[smol] database tunnel failed: ${up.stdout.slice(-300)}`);
-    if (up.exitCode !== 0) throw new Error("database tunnel did not start inside the machine");
+  for (const dir of vaultDirs) {
+    await m.writeFile(`/app/${dir}/vault.json`, readFileSync(`${dir}/vault.json`));
+    console.log(`[smol] vault copied in for ${dir}`);
   }
   console.log(`[smol] running: ${command.join(" ")}`);
   const run = await m.exec(["sh", "-c", `cd /app && ${command.map((c) => `'${c.replace(/'/g, "'\\''")}'`).join(" ")} 2>&1`], { timeout: 1500 });
