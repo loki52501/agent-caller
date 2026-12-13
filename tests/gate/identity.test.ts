@@ -24,6 +24,11 @@ const fakeNotte = () => ({
       return page.sessions.execute(id, a);
     },
   },
+  Persona: () => ({
+    get: async () => ({ email: "pat@mail.test", phone_number: null }),
+    emails: async () => [{ subject: "Your code", sender_email: "no-reply@site.test", text_content: "Code 123456", created_at: "2026-12-13T10:00:00Z" }, { subject: "old", sender_email: null, text_content: null, created_at: "2026-12-12T10:00:00Z" }],
+    sms: async () => [],
+  }),
   Vault: () => ({
     hasCredential: async (url: string) => stored.has(getRootDomain(url)),
     listCredentials: async () => [...stored].map(([url, c]) => ({ url, username: c.username ?? null, email: c.email ?? null })),
@@ -151,6 +156,19 @@ describe("needs_credentials saves into the user's vault", () => {
     const out = await s.call("login", { site: "bayrent.example" });
     expect(out).toMatchObject({ success: true, via: "vault" });
     expect(everything(s, out)).not.toContain(PAGE_PASS);
+  });
+});
+
+describe("persona_inbox", () => {
+  it("is offered only when the user has a persona, and returns the address and mail newer than since", async () => {
+    const without = buildDoerTools(setup().ctx, async () => { throw new Error("x"); });
+    expect("persona_inbox" in without).toBe(false);
+    const s = setup();
+    s.ctx.personaId = "p1";
+    const tools = buildDoerTools(s.ctx, async () => { throw new Error("x"); });
+    const out = (await (tools.persona_inbox!.execute as (i: object, o: object) => Promise<unknown>)({ since: "2026-12-13T00:00:00Z" }, { toolCallId: "t", messages: [] })) as { address: string; emails: { subject: string }[] };
+    expect(out.address).toBe("pat@mail.test");
+    expect(out.emails.map((e) => e.subject)).toEqual(["Your code"]);
   });
 });
 

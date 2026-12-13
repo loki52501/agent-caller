@@ -47,7 +47,7 @@ export const runChore: RunChore = async (req, deps) => {
     const sessionId = s.session_id;
     updateCurrentTrace({ metadata: { notteSessionId: sessionId, traceId: getCurrentTraceId() } });
     const mask = { ...emptyMask(), selectors: () => credentialBroker().maskSelectors(req.runId) };
-    const ctx: DoerCtx = { req, sessionId, store, elements: new Map(), vault, mask, siteUrls: siteUrlsFrom(sites), ...(identity.vaultId ? { userVault: userVault(identity.vaultId) } : {}) };
+    const ctx: DoerCtx = { req, sessionId, store, elements: new Map(), vault, mask, siteUrls: siteUrlsFrom(sites), ...(identity.personaId ? { personaId: identity.personaId } : {}), ...(identity.vaultId ? { userVault: userVault(identity.vaultId) } : {}) };
     const chat = req.mode === "bench" && isBindable(deps.confirmer);
     if (req.mode === "bench" && isBindable(deps.confirmer)) deps.confirmer.bind(chatPoster(ctx), store);
     const gate = (intent: PaymentIntent) =>

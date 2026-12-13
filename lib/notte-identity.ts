@@ -89,13 +89,17 @@ export async function personaContact(personaId: string): Promise<{ email: string
   return { email: info.email, ...(phone ? { phone } : {}) };
 }
 
-/** Recent emails and SMS sent to the persona, for one-time codes. */
-export async function personaInbox(personaId: string, limit = 5) {
+/** The persona's address and its recent emails and SMS (optionally only those after `since`), for sign-ups and one-time codes. */
+export async function personaInbox(personaId: string, since?: string, limit = 5) {
   const p = notte().Persona({ persona_id: personaId });
-  const [emails, sms] = await Promise.all([p.emails({ limit }), p.sms({ limit })]);
+  const [info, emails, sms] = await Promise.all([p.get(), p.emails({ limit }), p.sms({ limit })]);
+  const fresh = <T extends { created_at: string }>(xs: T[]) => (since ? xs.filter((x) => x.created_at > since) : xs);
+  const cut = (t: string | null | undefined) => (t ?? "").slice(0, 800);
   return {
-    emails: emails.map((e) => ({ from: e.sender_email, subject: e.subject, body: e.text_content ?? "", at: e.created_at })),
-    sms: sms.map((s) => ({ from: s.sender, body: s.body, at: s.created_at })),
+    address: info.email,
+    phone: (info as { phone_number?: string | null }).phone_number ?? null,
+    emails: fresh(emails).map((e) => ({ from: e.sender_email, subject: e.subject, body: cut(e.text_content), at: e.created_at })),
+    sms: fresh(sms).map((m) => ({ from: m.sender, body: cut(m.body), at: m.created_at })),
   };
 }
 

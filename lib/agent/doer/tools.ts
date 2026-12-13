@@ -12,7 +12,7 @@ import { hide, type PageMask } from "../../trust/credentials/mask";
 import { checkCommit } from "./commit-gate";
 import { postToKai } from "./chat";
 import { needsCredentials, signIn } from "./login";
-import type { UserVault } from "../../notte-identity";
+import { personaInbox, type UserVault } from "../../notte-identity";
 import { labelFor, readPage, refreshElements, target, type Element } from "./page";
 
 export type Vault = { sites: Record<string, { url: string; username: string; password: string; loginUrl?: string }> };
@@ -25,6 +25,8 @@ export type DoerCtx = {
   vault: Vault;
   /** The user's own Notte vault (live runs). Checked before vault.json, which stays for the benchmark. */
   userVault?: UserVault;
+  /** The user's Notte persona: an email (and maybe a phone) of its own for sign-ups and one-time codes. */
+  personaId?: string;
   /** SITES.md name (lowercase) -> url, to find a site in the user's vault. */
   siteUrls?: Record<string, string>;
   /** What readers hide after a login typed in by code. */
@@ -164,6 +166,16 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
       inputSchema: z.object({ userField: z.string(), passField: z.string(), submit: z.string().optional() }),
       execute: step("needs_credentials", (input: { userField: string; passField: string; submit?: string }) => needsCredentials(ctx, input)),
     }),
+
+    ...(ctx.personaId
+      ? {
+          persona_inbox: tool({
+            description: "Your own email address (and phone, if any) for sign-ups, plus the emails and SMS it recently received, for one-time codes and verification links. Call it with no input to get the address; after the site says it sent a code, call it again (pass since = the time you submitted, ISO format) to read it.",
+            inputSchema: z.object({ since: z.string().optional() }),
+            execute: step("persona_inbox", ({ since }: { since?: string }) => personaInbox(ctx.personaId!, since)),
+          }),
+        }
+      : {}),
 
     fill: tool({
       description: "Type a value into an input. target = element id or CSS selector from observe.",
