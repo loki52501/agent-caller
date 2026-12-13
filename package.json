@@ -25,12 +25,14 @@
     "@ai-sdk/otel": "^1.0.196",
     "@traceroot-ai/traceroot": "^0.8.3",
     "@types/pg": "^8.23.1",
+    "@types/ws": "^8.18.2",
     "ai": "^7.1.5",
     "next": "^16.5.1",
     "notte-sdk": "^1.10.35",
     "pg": "^8.23.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "ws": "^8.23.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {

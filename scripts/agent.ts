@@ -10,8 +10,7 @@ import type { Confirmer } from "../contracts/types";
 import { runChore } from "../lib/agent/doer/run";
 import { serveVoiceWebhooks } from "../lib/channels/voice/server";
 import { VoiceConfirmer } from "../lib/trust/confirmers/voice";
-import { PgMemory } from "../store/memory";
-import { PgStore } from "../store/pg";
+import { openStore } from "../store/http";
 
 const env = (k: string) => {
   const v = process.env[k];
@@ -20,8 +19,7 @@ const env = (k: string) => {
 };
 const userId = process.env.AGENT_USER || "demo";
 const workspaceDir = process.env.DEMO_WORKSPACE || "demo/parabank";
-const store = new PgStore();
-const memory = new PgMemory();
+const { store, memory, via } = await openStore();
 const intercepts: Intercept[] = [];
 
 const telegram = createTelegram({
@@ -90,5 +88,5 @@ async function startChore(instruction: string) {
   return { runId };
 }
 
-console.log(`[agent] listening on Telegram for user ${userId}, workspace ${workspaceDir}, confirmer ${process.env.CONFIRMER || "chat"}`);
+console.log(`[agent] listening on Telegram for user ${userId}, workspace ${workspaceDir}, confirmer ${process.env.CONFIRMER || "chat"}, store over ${via}`);
 await telegram.run();

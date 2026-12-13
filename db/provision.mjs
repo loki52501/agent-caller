@@ -5,7 +5,7 @@
 // authenticated connect bridge, so Postgres's own TCP protocol is carried
 // inside a WebSocket. tunnel.mjs is the laptop end of that.
 import { randomBytes } from "node:crypto";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { Machine } from "smolmachines";
 
 export const NAME = "agent-caller-db";
@@ -22,20 +22,6 @@ function need(k) {
   return v;
 }
 
-const RELAY_JS = `
-const net = require("net");
-const { WebSocketServer, createWebSocketStream } = require("ws");
-const wss = new WebSocketServer({ host: "0.0.0.0", port: ${RELAY_PORT} });
-wss.on("connection", (ws) => {
-  const tcp = net.connect(5432, "127.0.0.1");
-  const duplex = createWebSocketStream(ws);
-  duplex.pipe(tcp).pipe(duplex);
-  const close = () => { tcp.destroy(); ws.terminate(); };
-  tcp.on("error", close); duplex.on("error", close);
-  tcp.on("close", close); ws.on("close", close);
-});
-console.log("relay listening on ${RELAY_PORT}");
-`;
 
 async function sh(m, script, label) {
   const r = await m.exec(["sh", "-c", script]);
@@ -102,15 +88,37 @@ async function main() {
     "password required on TCP",
   );
 
-  const relayUp = await sh(m, `nc -z 127.0.0.1 ${RELAY_PORT}`);
-  if (relayUp.exitCode !== 0) {
+  // One server on the published port: the Store and Memory over HTTPS for the agent's
+  // machine, and the raw Postgres relay over WebSocket for laptops. It is restarted on
+  // every provision so the machine always runs the code in this checkout.
+  const agentPassword = process.env.SMOL_DB_AGENT_PASSWORD;
+  const pepper = process.env.PASSCODE_PEPPER;
+  if (!agentPassword || !pepper) {
+    console.log("skipping the store server: run `npm run migrate` first, and set PASSCODE_PEPPER");
+  } else {
     await sh(m, "command -v node >/dev/null || apk add --no-cache nodejs npm >/tmp/apk.log 2>&1", "install node");
-    await sh(m, "mkdir -p /opt/relay && cd /opt/relay && [ -d node_modules/ws ] || npm install ws >/tmp/npm.log 2>&1", "install ws");
-    await m.writeFile("/opt/relay/relay.js", RELAY_JS);
-    await sh(m, "cd /opt/relay && nohup node relay.js >/tmp/relay.log 2>&1 &", "start relay");
-    await new Promise((r) => setTimeout(r, 1500));
+    await sh(m, "mkdir -p /opt/rpc/store /opt/rpc/contracts", "make folders");
+    for (const f of ["store/rpc-server.ts", "store/pg.ts", "store/memory.ts", "contracts/types.ts"]) {
+      await m.writeFile(`/opt/rpc/${f}`, readFileSync(new URL(`../${f}`, import.meta.url)));
+    }
+    await m.writeFile("/opt/rpc/package.json", JSON.stringify({ name: "store-rpc", private: true, type: "module" }));
+    await sh(m, "cd /opt/rpc && [ -d node_modules/tsx ] && [ -d node_modules/pg ] && [ -d node_modules/ws ] || npm install pg ws tsx >/tmp/npm.log 2>&1", "install server packages");
+    await m.writeFile(
+      "/opt/rpc/env",
+      `SMOL_DATABASE_URL_AGENT=postgres://agent_rw:${agentPassword}@127.0.0.1:5432/agent_caller\nPASSCODE_PEPPER=${pepper}\nRPC_PORT=${RELAY_PORT}\n`,
+      0o600,
+    );
+    // Two calls on purpose: pkill -f would match its own shell if the start command were on the same line.
+    await sh(m, "pkill -f '[r]elay.js'; pkill -f '[r]pc-server'; sleep 1; true", "stop the old server");
+    await sh(m, "cd /opt/rpc && nohup node --env-file=env node_modules/tsx/dist/cli.mjs store/rpc-server.ts >/tmp/rpc.log 2>&1 &", "start store server");
+    for (let i = 0; i < 20; i++) {
+      if ((await sh(m, `nc -z 127.0.0.1 ${RELAY_PORT}`)).exitCode === 0) break;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    await sh(m, `nc -z 127.0.0.1 ${RELAY_PORT} || (tail -5 /tmp/rpc.log; exit 1)`, "store server port open");
+    const health = await m.fetch(RELAY_PORT, "health").then((r) => r.status).catch((e) => e.message);
+    console.log("store server health through the smol bridge:", health);
   }
-  await sh(m, `nc -z 127.0.0.1 ${RELAY_PORT}`, "relay port open");
 
   const ep = m.endpoint(RELAY_PORT);
   console.log("relay endpoint host:", new URL(ep.wsUrl).host, "path:", new URL(ep.wsUrl).pathname);
