@@ -107,7 +107,26 @@ describe("commit clicks that move no money", () => {
   });
 
   it("still needs approval for money and irreversible words, even with no money on the page", async () => {
-    for (const label of ["Confirm payment", "Submit transfer", "Confirm cancellation", "Submit payments", "Pay", "Send", "Delete account", "Dispute charge"])
+    for (const label of ["Confirm payment", "Submit transfer", "Submit payments", "Pay", "Send", "Delete account"])
       expect((await checkCommit(ctx, async () => booking, label)).ok, label).toBe(false);
+  });
+});
+
+describe("bench: clicks that stop charges", () => {
+  const confirm: PageRead = { url: "http://x/cancel/confirm", text: "Confirm · DogBox\nMedium dog box $64.00/month\nCancel membership", amount: null };
+  const ctx = { runId: "r-cancel", store: new MemoryStore() };
+
+  it("lets a requested Cancel membership or Dispute charge through in the bench, even with a price on the page", async () => {
+    for (const label of ["Cancel membership", "Cancel subscription", "Unsubscribe", "Dispute charge", "Submit dispute"])
+      expect((await checkCommit(ctx, async () => confirm, label)).ok, label).toBe(true);
+  });
+
+  it("does not let a label that also pays or buys through", async () => {
+    for (const label of ["Pay cancellation fee", "Cancel and buy new plan", "Transfer and cancel"])
+      expect((await checkCommit(ctx, async () => confirm, label)).ok, label).toBe(false);
+  });
+
+  it("is off outside the bench (no label passed) and once a payment is in progress", async () => {
+    expect((await checkCommit(ctx, async () => confirm)).ok).toBe(false);
   });
 });

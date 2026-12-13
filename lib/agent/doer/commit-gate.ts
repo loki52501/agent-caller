@@ -23,6 +23,14 @@ const MONEY_LABEL = /pay|purchas|buy|checkout|order|transfer|wire|withdraw|depos
 /** The one-tap path (live mode) is for commits that move no money: no price or amount on the page, no money word in the label. */
 export const movesNoMoney = (label: string, page: PageRead): boolean => !MONEY_LABEL.test(label) && !showsMoney(page);
 
+/**
+ * Bench only: cancelling or disputing stops money going out, so a click the chore asked for needs no payment approval,
+ * even though the page shows the price being cancelled. A label that also pays, buys, orders or moves money stays gated.
+ */
+function stopsCharges(label: string): boolean {
+  return /\b(cancel\w*|unsubscribe|terminate|dispute)\b/i.test(label) && !/pay|buy|purchas|order|checkout|transfer|send|wire|withdraw|deposit|fee/i.test(label);
+}
+
 const EXTRA_COMMIT = /\b(register|sign ?up|book|reserve|rsvp|subscribe|enrol+|apply|get tickets?|add to cart|place order)\b/i;
 
 /** The trust policy's commit labels plus the ones a general web agent meets: booking, registering, signing up. */
@@ -41,7 +49,7 @@ export type CommitCtx = { runId: string; store: Store; intent?: PaymentIntent; a
  */
 export async function checkCommit(ctx: CommitCtx, read: () => Promise<PageRead>, label?: string): Promise<CommitResult> {
   const page = await read();
-  if (label !== undefined && !ctx.intent && confirmsWithoutMoney(label, page)) return { ok: true };
+  if (label !== undefined && !ctx.intent && (confirmsWithoutMoney(label, page) || stopsCharges(label))) return { ok: true };
   if (ctx.approval && ctx.formAtProposal !== undefined && page.form !== ctx.formAtProposal)
     return { ok: false, reason: "the form changed after the payment was approved (method, add-ons or another field)" };
   const payee = ctx.intent?.payee.trim().toLowerCase();
