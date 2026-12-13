@@ -5,7 +5,9 @@ import { NextResponse, type NextRequest } from "next/server";
 export function proxy(req: NextRequest) {
   const token = process.env.APP_TOKEN;
   const path = req.nextUrl.pathname;
-  if (!token || path.startsWith("/api/photon/") || path.startsWith("/api/primitive/")) return NextResponse.next();
+  // Voice webhooks are open only when a Twilio auth token is set, because without it they skip the signature check.
+  const voiceWebhook = path.startsWith("/api/voice/") && Boolean(process.env.TWILIO_AUTH_TOKEN);
+  if (!token || path.startsWith("/api/photon/") || path.startsWith("/api/primitive/") || voiceWebhook) return NextResponse.next();
   if (req.nextUrl.searchParams.get("token") === token) {
     const res = NextResponse.redirect(new URL(path, req.url));
     res.cookies.set("app_token", token, { httpOnly: true, sameSite: "lax", secure: req.nextUrl.protocol === "https:" });
