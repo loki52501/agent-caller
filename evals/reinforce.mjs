@@ -58,7 +58,8 @@ if (cmd === "pull") {
   for (const t of summary.tasks) for (const check of [...t.failed, ...t.errors]) (tasksByCheck[check] ??= []).push(t.task);
   let added = 0;
   for (const [check, tasks] of Object.entries(tasksByCheck)) {
-    if (await propose("self", `bench:${check}`, `[benchmark check failed] ${check} (in ${summary.job}: ${tasks.join(", ")})`)) added += 1;
+    // A check that fails again in a later round is a new problem to solve, so the round is part of its id.
+    if (await propose("self", `bench:${args[1] ? `${args[1]}:` : ""}${check}`, `[benchmark check failed] ${check} (in ${summary.job}: ${tasks.join(", ")})`)) added += 1;
   }
   console.log(`${summary.job}: ${Object.keys(tasksByCheck).length} distinct failed check(s), ${added} new suggestion(s)`);
 } else if (cmd === "list") {

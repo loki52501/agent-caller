@@ -1,0 +1,62 @@
+// The four things an agent step can be. Every tool belongs to exactly one, and the store
+// stamps it on each recorded step, so a run reads as a loop: observe, reason, act, reinforce.
+//
+//   observe    look at the world without changing it
+//   reason     decide: the model's own thinking, the rule check, the gatekeeper's objection
+//   act        change something: in the browser, toward the user, or in the records
+//   reinforce  check that an action worked, or correct course after one that did not
+import type { Step } from "../contracts/types";
+
+export type Primitive = "observe" | "reason" | "act" | "reinforce";
+
+const BY_TOOL: Record<string, Primitive> = {
+  // observe
+  observe: "observe",
+  read_page: "observe",
+  persona_inbox: "observe",
+  status: "observe",
+  // reason
+  policy: "reason",
+  model: "reason",
+  objector: "reason",
+  // act: browser
+  goto: "act",
+  login: "act",
+  fill: "act",
+  select: "act",
+  click: "act",
+  run_code: "act",
+  // act: toward the user
+  propose_payment: "act",
+  confirm: "act",
+  ask_user: "act",
+  needs_credentials: "act",
+  credentials_filled: "act",
+  report_to_user: "act",
+  // act: records
+  record_receipt: "act",
+  vault_save: "act",
+  finish: "act",
+  start_chore: "act",
+  remember: "act",
+  forget: "act",
+  // reinforce
+  page: "reinforce",
+  retry: "reinforce",
+  lesson: "reinforce",
+};
+
+export function primitiveOf(step: Pick<Step, "kind" | "tool">): Primitive {
+  if (step.kind === "verify") return "reinforce";
+  if (step.tool && BY_TOOL[step.tool]) return BY_TOOL[step.tool];
+  if (step.kind === "reasoning") return "reason";
+  // An unknown tool is treated as an action, the kind that most needs to be seen.
+  return "act";
+}
+
+/** Tools grouped by primitive, for prompts and docs. */
+export function toolsByPrimitive(): Record<Primitive, string[]> {
+  const out: Record<Primitive, string[]> = { observe: [], reason: [], act: [], reinforce: [] };
+  for (const [tool, p] of Object.entries(BY_TOOL)) out[p].push(tool);
+  return out;
+}

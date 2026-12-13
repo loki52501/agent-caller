@@ -97,8 +97,8 @@ async function main() {
     console.log("skipping the store server: run `npm run migrate` first, and set PASSCODE_PEPPER");
   } else {
     await sh(m, "command -v node >/dev/null || apk add --no-cache nodejs npm >/tmp/apk.log 2>&1", "install node");
-    await sh(m, "mkdir -p /opt/rpc/store /opt/rpc/contracts", "make folders");
-    for (const f of ["store/rpc-server.ts", "store/pg.ts", "store/memory.ts", "contracts/types.ts"]) {
+    await sh(m, "mkdir -p /opt/rpc/store /opt/rpc/contracts /opt/rpc/agent", "make folders");
+    for (const f of ["store/rpc-server.ts", "store/pg.ts", "store/memory.ts", "contracts/types.ts", "agent/primitives.ts"]) {
       await m.writeFile(`/opt/rpc/${f}`, readFileSync(new URL(`../${f}`, import.meta.url)));
     }
     await m.writeFile("/opt/rpc/package.json", JSON.stringify({ name: "store-rpc", private: true, type: "module" }));
