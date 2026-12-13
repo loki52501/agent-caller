@@ -32,10 +32,16 @@ export type Gate = (intent: PaymentIntent) => Promise<GateDecision>;
 
 const truncate = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n...[truncated]` : s);
 
-/** *.example -> the public sandbox, when BAYLINE_BASE_URL is set. */
+/** *.example -> the public sandbox, when BAYLINE_BASE_URL is set. Pages show proxied paths (/s/<site>/...), so accept those too. */
 export function siteUrl(url: string, base = process.env.BAYLINE_BASE_URL): string {
-  const m = base && url.match(/^https?:\/\/([a-z0-9-]+)\.example(\/.*)?$/i);
-  return m ? `${base.replace(/\/$/, "")}/s/${m[1].toLowerCase()}${m[2] ?? "/"}` : url;
+  if (!base) return url;
+  const root = base.replace(/\/$/, "");
+  if (url.startsWith(root)) return url;
+  const m = url.match(/^https?:\/\/([a-z0-9-]+)\.example(\/.*)?$/i);
+  if (!m) return url;
+  const site = m[1].toLowerCase();
+  const rest = (m[2] ?? "/").replace(new RegExp(`^/s/${site}(?=/|$)`), "") || "/";
+  return `${root}/s/${site}${rest}`;
 }
 
 export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
@@ -48,9 +54,17 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
     return JSON.parse(s);
   };
 
+  // One browser session: tool calls the model issues in parallel run one after another.
+  let lock: Promise<unknown> = Promise.resolve();
+  const serial = <T>(f: () => Promise<T>): Promise<T> => {
+    const run = lock.then(f, f);
+    lock = run.catch(() => undefined);
+    return run;
+  };
+
   /** Traced span + a recorded step. No tool output may carry a password. */
   function step<I, O>(name: string, fn: (input: I) => Promise<O>) {
-    return async (input: I) => {
+    return (input: I) => serial(async () => {
       const out = scrub(
         await traced({ name: `tool.${name}`, type: "tool" }, async (i: I) => {
           try {
@@ -62,7 +76,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
       );
       await ctx.store.recordStep({ runId: ctx.req.runId, kind: "tool_call", persona: "doer", tool: name, input: scrub(input), output: out });
       return out;
-    };
+    });
   }
 
   const read = () => readPage(ctx.sessionId);
@@ -74,7 +88,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
     if (!isSensitiveLabel(label)) return { sensitive: false };
     const r = await checkCommit({ runId: ctx.req.runId, store: ctx.store, intent: ctx.intent, approval: ctx.approval }, read);
     if (r.ok) return { sensitive: true };
-    return { blocked: { blocked: true, message: `"${label}" commits a payment or an irreversible change and is blocked: ${r.reason}. Fill the form, then call propose_payment; if it is approved, click again.` } };
+    return { blocked: { blocked: true, message: `"${label}" commits a payment or an irreversible change and is blocked: ${r.reason}. If this is a link that only opens a page, use goto with its URL instead. If it submits a payment: fill the form, call propose_payment, and click again once it is approved.` } };
   }
 
   return {
@@ -115,7 +129,9 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         await n().execute(s, { type: "fill", selector: "input[name=username]", value: cred.username });
         await n().execute(s, { type: "fill", selector: "input[type=password]", value: cred.password });
         const r = await n().execute(s, { type: "click", selector: "button[type=submit]" });
-        return { success: r.success, message: r.message };
+        const after = await read();
+        const stillOnLogin = /\/login/.test(after.url);
+        return { success: r.success && !stillOnLogin, message: stillOnLogin ? "Still on the sign-in page; the login did not work." : r.message, url: after.url };
       }),
     }),
 

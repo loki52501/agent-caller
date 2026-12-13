@@ -26,5 +26,6 @@ console.log("\n== Report\n" + JSON.stringify(report, null, 2));
 const counts: Record<string, number> = {};
 for (const s of store.steps) counts[s.persona] = (counts[s.persona] ?? 0) + 1;
 console.log("\n== Steps per persona\n" + JSON.stringify(counts));
+if (process.env.DOER_TRACE) for (const s of store.steps) console.log(`[${s.persona}/${s.kind}] ${s.tool ?? ""} in=${JSON.stringify(s.input)?.slice(0, 200)} out=${JSON.stringify(s.output)?.slice(0, 300)}`);
 console.log("confirmer calls:", confirmer.calls.length);
 process.exit(0);
