@@ -291,6 +291,27 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
 
     ...(ctx.req.mode !== "bench"
       ? {
+          // https://docs.notte.cc/docs/stealth/captcha-solving : sessions start with solve_captchas on, so most challenges
+          // clear in the background. This triggers a solve and reads the result; repeated calls join the solve under way.
+          solve_captcha: tool({
+            description: "Live mode. The page shows a CAPTCHA or bot check (reCAPTCHA, hCaptcha, Cloudflare, press and hold, distorted text) that did not clear by itself after a short wait. Notte solves it; you never click or type the challenge yourself. If it returns rejected true, or fails twice, finish with status needs_user.",
+            inputSchema: z.object({ kind: z.enum(["recaptcha", "hcaptcha", "cloudflare", "press&hold", "text", "image", "unknown"]) }),
+            execute: step("solve_captcha", async ({ kind }: { kind: string }) => {
+              try {
+                // The call answers "in progress" at once; asking again joins the same solve. Seen live: solved in 10 s.
+                let r = await n().execute(ctx.sessionId, { type: "captcha_solve", captcha_type: kind } as never);
+                for (let i = 0; i < 36 && !r.success && /in progress/i.test(String(r.message)); i++) {
+                  await new Promise((done) => setTimeout(done, 5000));
+                  r = await n().execute(ctx.sessionId, { type: "captcha_solve", captcha_type: kind } as never);
+                }
+                ctx.fresh = false;
+                return { solved: r.success, message: r.message };
+              } catch (e) {
+                const msg = e instanceof Error ? e.message : String(e);
+                return { solved: false, rejected: /captcha_rejected|CaptchaRejected/i.test(`${(e as Error)?.name} ${msg}`), message: msg.slice(0, 300) };
+              }
+            }),
+          }),
           send_screenshot: tool({
             description: "Live mode. Send the user a picture of the current page (passwords and card fields are blurred) with a short caption, when seeing it helps them: a result, a choice to make, or a problem. Returns where it went.",
             inputSchema: z.object({ caption: z.string().describe("One short line about what the picture shows") }),

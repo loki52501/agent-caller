@@ -226,6 +226,9 @@ const reach = createUserChannel({
   sendText: async (userId, text) => {
     const c = await contactOf(userId);
     if (c.telegramChatId) return telegram.sendToUser(userId, text).then(() => true, () => false);
+    // Texts from this number are blocked by US carriers (Twilio 30034) until it is registered, so forms, logins and
+    // links go by Telegram only. SMS_OUTBOUND=on turns texts back on.
+    if (process.env.SMS_OUTBOUND !== "on") return false;
     if (c.phone && sms) {
       const r = await sendSmsChecked(sms, c.phone, text);
       if (!r.ok) console.error(`[agent] text to ${userId} was not delivered: ${r.error}`);
