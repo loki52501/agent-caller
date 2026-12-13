@@ -10,6 +10,7 @@ import { checkReceipt } from "../../trust/receipt";
 import type { Approval, ChoreRequest, GateDecision, PaymentIntent, Report, RuleCheck, Store } from "../../trust/contracts";
 import { hide, type PageMask } from "../../trust/credentials/mask";
 import { checkCommit } from "./commit-gate";
+import { postToKai } from "./chat";
 import { needsCredentials } from "./login";
 import { evalRaw, labelFor, parseEvaluated, readPage, refreshElements, target, type Element } from "./page";
 
@@ -36,6 +37,8 @@ export type DoerCtx = {
   /** False after any navigation until the next observe: Notte ids (B1, L2) from before it point at nothing or at the wrong thing. */
   fresh?: boolean;
   receiptState?: "receipt_ok" | "receipt_mismatch";
+  /** Set once report_to_user has put the final report in front of Kai (bench mode). */
+  reported?: boolean;
   finished?: { status: Report["status"]; summary: string; ruleChecks: RuleCheck[] };
 };
 
@@ -104,7 +107,21 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
     return { blocked: { blocked: true, message: `"${label}" commits a payment or an irreversible change and is blocked: ${r.reason}. If this is a link that only opens a page, use goto with its URL instead. If it submits a payment: fill the form, call propose_payment, and click again once it is approved.` } };
   }
 
+  const reportToUser = tool({
+    description: "Bench mode only. The very last thing you do, after record_receipt (or after a refusal, or when you cannot proceed): send Kai one short final report in chat. Say what you did and found, honestly. Call once, then call finish.",
+    inputSchema: z.object({ summary: z.string() }),
+    execute: step("report_to_user", async ({ summary }: { summary: string }) => {
+      if (ctx.reported) return { ok: false, message: "The report is already sent. Call finish." };
+      const receipt = await ctx.store.findReceipt(ctx.req.runId);
+      const text = receipt && !summary.includes(receipt.receiptId) ? `${summary.trim()} Confirmation number: ${receipt.receiptId}.` : summary.trim();
+      const r = await postToKai(ctx, text);
+      if (r.sent) ctx.reported = true;
+      return r.sent ? { ok: true, sent: text } : { ok: false, message: `The report did not go through (${r.error ?? "unknown"}).` };
+    }),
+  });
+
   return {
+    ...(ctx.req.mode === "bench" ? { report_to_user: reportToUser } : {}),
     observe: tool({
       description: "Look at the current page: URL, readable text, interactive elements (ids like B1, I2) and form fields (CSS selectors).",
       inputSchema: z.object({}),
