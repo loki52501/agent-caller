@@ -77,7 +77,8 @@ export async function fillCard(
     if (["declined", "expired", "failed", "closed"].includes(ctx.cardPayment.status)) return fail(`The card payment ended as ${ctx.cardPayment.status}. Stop and report.`);
     if (i === 0 && ctx.cardPayment.approval_url && !ctx.cardApprovalSent) {
       ctx.cardApprovalSent = true;
-      if (!ctx.sendApprovalLink) return fail("The user must approve the card spend. The link was not delivered, so stop and report needs_user.", { approval_url: ctx.cardPayment.approval_url });
+      // Never hand the link to the model: opening it would let the model approve the spend itself.
+      if (!ctx.sendApprovalLink) return fail("The user must approve the card spend and there is no chat to send them the link. Stop and report needs_user.");
       await ctx.sendApprovalLink(ctx.cardPayment.approval_url);
     }
     await wait(5000);

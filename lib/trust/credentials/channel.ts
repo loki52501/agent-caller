@@ -23,6 +23,13 @@ export function setCredentialChannel(channel: CredentialChannel | undefined): vo
 
 export const hasCredentialChannel = (): boolean => slot().channel !== undefined;
 
+/** A plain message from code to the user (never model text with secrets). Throws when no chat channel is set. */
+export async function sendToUser(userId: string, text: string): Promise<void> {
+  const c = slot().channel;
+  if (!c) throw new Error("no chat channel");
+  await c.send(userId, text);
+}
+
 export function credentialBroker(): CredentialBroker {
   const s = slot();
   return (s.broker ??= createCredentialBroker({

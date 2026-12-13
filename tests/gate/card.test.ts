@@ -86,3 +86,12 @@ describe("fill_card", () => {
     expect(r).toMatchObject({ blocked: true });
   });
 });
+
+describe("the card approval link never reaches the model", () => {
+  it("with no way to send the link, the tool output has no approval URL (the model could open it and approve)", async () => {
+    const s = setup(true, ["awaiting_approval"]);
+    s.ctx.sendApprovalLink = undefined;
+    const out = await fillCard(s.ctx, FIELDS, { api: s.api, wait: async () => {}, attempts: 2 });
+    expect(JSON.stringify(out)).not.toContain("link.test");
+  });
+});
