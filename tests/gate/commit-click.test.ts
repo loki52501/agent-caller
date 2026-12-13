@@ -90,3 +90,24 @@ describe("click gate labels", () => {
     expect(siteUrl("https://parabank.parasoft.com/parabank/index.htm", "https://t.example.com")).toBe("https://parabank.parasoft.com/parabank/index.htm");
   });
 });
+
+describe("commit clicks that move no money", () => {
+  const booking: PageRead = { url: "http://x/book", text: "Book · Mission Dental\nSlot\nInsurance member ID (optional)\nConfirm booking", amount: null };
+  const ctx = { runId: "r-book", store: new MemoryStore() };
+
+  it("lets Confirm booking through on a page that shows no money, with nothing proposed", async () => {
+    expect((await checkCommit(ctx, async () => booking, "Confirm booking")).ok).toBe(true);
+    expect((await checkCommit(ctx, async () => booking, "Book appointment")).ok).toBe(true);
+    expect((await checkCommit(ctx, async () => booking, "Register")).ok).toBe(true);
+  });
+
+  it("still needs an approved payment once money shows on the page", async () => {
+    expect((await checkCommit(ctx, async () => ({ ...booking, text: `${booking.text}\nDeposit $25.00` }), "Confirm booking")).ok).toBe(false);
+    expect((await checkCommit(ctx, async () => ({ ...booking, amount: "25.00" }), "Confirm booking")).ok).toBe(false);
+  });
+
+  it("still needs approval for money and irreversible words, even with no money on the page", async () => {
+    for (const label of ["Confirm payment", "Submit transfer", "Confirm cancellation", "Submit payments", "Pay", "Send", "Delete account", "Dispute charge"])
+      expect((await checkCommit(ctx, async () => booking, label)).ok, label).toBe(false);
+  });
+});

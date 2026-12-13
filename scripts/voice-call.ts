@@ -33,5 +33,7 @@ const confirmer = new VoiceConfirmer({
 });
 console.log("calling...");
 console.log(JSON.stringify(await confirmer.confirm(intent)));
+// The approval settles before Twilio gets its reply; exiting now would 502 the goodbye and the status callback.
+await new Promise((r) => setTimeout(r, 8000));
 server.close();
 process.exit(0);
