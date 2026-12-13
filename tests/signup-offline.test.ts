@@ -9,6 +9,7 @@ function fakeAccounts(invited: string[]) {
   const registered: Array<{ phone: string; name: string; passcode: string; dailyCapUsd: number }> = [];
   const accounts = {
     hasInviteFor: async (p: string) => invited.includes(p),
+    createInvite: async (p: string) => { invited.push(p); return { token: "t", phone: p }; },
     registerVerifiedPhone: async (i: { phone: string; name: string; passcode: string; dailyCapUsd: number }) => {
       if (/^(\d)\1+$/.test(i.passcode)) throw new RegistrationFailed("bad_input", "That passcode is too easy to guess.");
       registered.push(i);
@@ -18,7 +19,7 @@ function fakeAccounts(invited: string[]) {
   return { accounts, registered };
 }
 
-function signupSetup(invited = ["+15550002222"]) {
+function signupSetup(invited = ["+15550002222"], openSignup = false) {
   const a = fakeAccounts(invited);
   const placed: Array<{ number: string; toolUrl: string; keypad: unknown }> = [];
   const fetchFake = (async (_url: string, init: RequestInit) => {
@@ -27,7 +28,7 @@ function signupSetup(invited = ["+15550002222"]) {
     return { ok: true, status: 201, json: async () => ({ id: "call-1" }) } as Response;
   }) as unknown as typeof fetch;
   const welcomed: string[] = [];
-  const signup = createVapiSignup({ accounts: a.accounts, apiKey: "k", phoneNumberId: "pn", publicBaseUrl: "https://agent.example", fetch: fetchFake, callBackDelayMs: 0, onRegistered: async (r) => void welcomed.push(r.phone) });
+  const signup = createVapiSignup({ accounts: a.accounts, apiKey: "k", phoneNumberId: "pn", publicBaseUrl: "https://agent.example", fetch: fetchFake, callBackDelayMs: 0, openSignup, onRegistered: async (r) => void welcomed.push(r.phone) });
   const tool = (url: string, name: string, args: unknown) => {
     const u = new URL(url);
     return signup.handle(u.pathname, u.searchParams, { message: { type: "tool-calls", toolCallList: [{ id: "c1", function: { name, arguments: args } }] } });
@@ -39,6 +40,16 @@ function signupSetup(invited = ["+15550002222"]) {
 describe("sign-up by phone", () => {
   it("offers nothing to a number without an invite", async () => {
     expect(await signupSetup().signup.offerFor("+19990000000")).toBeUndefined();
+  });
+
+  it("asks any unknown caller whether they are here to register when sign-up is open, and calls them back", async () => {
+    const t = signupSetup([], true);
+    const offer = (await t.signup.offerFor("+19990000000")) as { firstMessage: string; model: { tools: Array<{ server?: { url: string } }> } };
+    expect(offer.firstMessage).toMatch(/Are you here to register/);
+    expect(t.said(await t.tool(offer.model.tools[0].server!.url, "request_signup", {}))).toMatch(/call you back/);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(t.placed.map((p) => p.number)).toEqual(["+19990000000"]);
+    expect(t.registered).toEqual([]);
   });
 
   it("creates nothing on the inbound call, and calls the invited number back", async () => {

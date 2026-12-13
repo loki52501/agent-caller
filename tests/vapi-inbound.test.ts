@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { createVapiConfirm, spokenResult } from "../channels/vapi-confirm";
 import { createVapiInbound, TURN_TAKING } from "../channels/vapi-inbound";
+import { MemoryStore } from "../contracts/fakes";
 import { MemoryMemory } from "../contracts/fakes";
 
 function setup(memory = new MemoryMemory()) {
@@ -76,5 +78,29 @@ describe("inbound calls", () => {
     expect(t.started).toEqual(["pay my gas bill"]);
     expect((ok!.json as { results: Array<{ toolCallId: string; result: string }> }).results.map((r) => r.toolCallId)).toEqual(["c1", "c2"]);
     expect((await t.inbound.handle("/api/vapi/tool", new URLSearchParams("token=nope"), body))!.status).toBe(404);
+  });
+});
+
+describe("calls the agent places", () => {
+  it("keeps a result read-out short and points to the chat for the rest", () => {
+    const long = "Your chore is finished. Flight lookup completed for San Francisco SFO to Chicago ORD on December 16th. " + "Best balance of fast and cheap among the top options is the 7:05 AM nonstop. ".repeat(6);
+    const said = spokenResult(long);
+    expect(said.length).toBeLessThan(300);
+    expect(said).toMatch(/^Your chore is finished\. Flight lookup completed/);
+    expect(said).toMatch(/I sent the full details to your chat\.$/);
+    expect(spokenResult("Your chore is finished. Paid $23.80.")).toBe("Your chore is finished. Paid $23.80.");
+  });
+
+  it("places the result call with the same interruption settings as an inbound call", async () => {
+    const bodies: Array<{ assistant: { firstMessage: string; stopSpeakingPlan: unknown; firstMessageInterruptionsEnabled: boolean } }> = [];
+    const fetchFake = (async (_u: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return { ok: true, status: 201, json: async () => ({ id: "c" }) } as Response;
+    }) as unknown as typeof fetch;
+    const vapi = createVapiConfirm({ store: new MemoryStore(), apiKey: "k", phoneNumberId: "pn", to: "+15550001111", publicBaseUrl: "https://agent.example", fetch: fetchFake });
+    expect(await vapi.announce("Your chore is finished. " + "More detail follows here. ".repeat(30))).toBe(true);
+    expect(bodies[0].assistant.stopSpeakingPlan).toEqual(TURN_TAKING.stopSpeakingPlan);
+    expect(bodies[0].assistant.firstMessageInterruptionsEnabled).toBe(true);
+    expect(bodies[0].assistant.firstMessage.length).toBeLessThan(300);
   });
 });

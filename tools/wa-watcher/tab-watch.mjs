@@ -50,7 +50,12 @@ async function findPage() {
   return tab.browserPageId;
 }
 
+// WhatsApp folds long messages behind "Read more". Unfold them first, or the stored text is cut short.
+const EXPAND_JS = `(()=>{let n=0;for(const e of document.querySelectorAll('#main [data-id] [role=button], #main [data-id] span')){if(/^read more$/i.test((e.innerText||'').trim())){e.click();n++}}return n})()`;
+
 async function readChat(page) {
+  const unfolded = await orca(["eval", "--page", page, "--expression", EXPAND_JS, "--json"]).catch(() => ({ result: 0 }));
+  if (Number(unfolded.result) > 0) await new Promise((r) => setTimeout(r, 700));
   const r = await orca(["eval", "--page", page, "--expression", PAGE_JS, "--json"]);
   return JSON.parse(r.result);
 }

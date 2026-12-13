@@ -13,6 +13,24 @@
 import { randomBytes } from "node:crypto";
 import http from "node:http";
 import type { ConfirmResult, Confirmer, PaymentIntent, Store } from "../contracts/types";
+import { TURN_TAKING } from "./vapi-inbound";
+
+/**
+ * What to say on a result call: the outcome and the first sentence or two, short enough to hear
+ * in about ten seconds. The full text is in the user's chat. A long read-out on the phone is the
+ * one thing people try to interrupt.
+ */
+export function spokenResult(text: string, maxChars = 230): string {
+  const clean = text.replace(/\s+/g, " ").replace(/https?:\/\/\S+/g, "a link").trim();
+  if (clean.length <= maxChars) return clean;
+  const sentences = clean.match(/[^.!?]+[.!?]+/g) ?? [clean];
+  let out = "";
+  for (const s of sentences) {
+    if ((out + s).length > maxChars) break;
+    out += s;
+  }
+  return `${(out || clean.slice(0, maxChars)).trim()} I sent the full details to your chat.`;
+}
 
 export type VapiConfirmOptions = {
   store: Store;
@@ -128,6 +146,8 @@ export function createVapiConfirm(opts: VapiConfirmOptions) {
           assistant: {
             name: "Payment approval",
             firstMessage: spokenRequest(intent, opts.noteFor?.(intent)),
+            // The caller can cut in at any moment, the opening sentence included.
+            ...TURN_TAKING,
             maxDurationSeconds: 120,
             keypadInputPlan: { enabled: true, delimiters: ["#"], timeoutSeconds: 4 },
             model: {
@@ -187,6 +207,7 @@ export function createVapiConfirm(opts: VapiConfirmOptions) {
   async function announce(text: string, userId = ""): Promise<boolean> {
     const to = await phoneOf(userId);
     if (!to) return false;
+    const spoken = spokenResult(text);
     const res = await http_("https://api.vapi.ai/call", {
       method: "POST",
       headers: { authorization: `Bearer ${opts.apiKey}`, "content-type": "application/json" },
@@ -195,7 +216,8 @@ export function createVapiConfirm(opts: VapiConfirmOptions) {
         customer: { number: to },
         assistant: {
           name: "Chore result",
-          firstMessage: text,
+          firstMessage: spoken,
+          ...TURN_TAKING,
           maxDurationSeconds: 90,
           model: {
             provider: "openai",
@@ -204,7 +226,7 @@ export function createVapiConfirm(opts: VapiConfirmOptions) {
             messages: [
               {
                 role: "system",
-                content: `You called to report one result and you already said it: "${text}". If the caller asks, repeat it once in the same words. You cannot start, change or approve anything on this call. Then say goodbye and end the call.`,
+                content: `You called to report one result and you already said the short version. The full result is: "${text.replace(/\s+/g, " ").slice(0, 900)}". If the caller starts talking while you speak, stop at once and listen. Answer questions about the result from that text, in one or two sentences. You cannot start, change or approve anything on this call. When they have nothing else, say goodbye and end the call.`,
               },
             ],
             tools: [{ type: "endCall" }],

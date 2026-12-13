@@ -175,6 +175,14 @@ export function createAccounts(opts: {
       return userId;
     },
 
+    /** Links a Telegram chat to a user who has just proven, on a call to their own phone, that the chat is theirs. */
+    async linkTelegramTo(userId: string, chatId: string): Promise<void> {
+      await pool.query(
+        "insert into identities (user_id, channel, address, verified_at) values ($1, 'telegram', $2, now()) on conflict (channel, address) do update set user_id = excluded.user_id, verified_at = now()",
+        [userId, chatId],
+      );
+    },
+
     /** Who this phone number or Telegram chat belongs to, if anyone. */
     async userFor(channel: "voice" | "sms" | "telegram", address: string): Promise<string | undefined> {
       const a = channel === "telegram" ? address : normalizePhone(address);

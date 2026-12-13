@@ -17,6 +17,13 @@ export type VapiSignupOptions = {
   apiKey: string;
   phoneNumberId: string;
   publicBaseUrl: string;
+  /**
+   * True: anyone who calls or texts from a number with no account is asked whether they want to register.
+   * False: only numbers that were invited are offered sign-up, and everyone else is refused.
+   */
+  openSignup?: boolean;
+  /** One more sentence for the end of a successful sign-up call, such as a code to type into a chat. Built by code. */
+  closingFor?: (phone: string) => string | undefined;
   /** Sent after the account exists, for example the Telegram link by text. */
   onRegistered?: (r: { userId: string; phone: string; name: string; telegramCode: string }) => Promise<void>;
   fetch?: typeof fetch;
@@ -37,15 +44,22 @@ export function createVapiSignup(opts: VapiSignupOptions) {
     server: { url },
   });
 
-  /** The assistant for an inbound call from a number with no account. Undefined when it has no invite either. */
+  /** Makes sure the number may sign up: it already has an invite, or sign-up is open and one is created now. */
+  async function allow(phone: string): Promise<boolean> {
+    if (await opts.accounts.hasInviteFor(phone).catch(() => false)) return true;
+    if (!opts.openSignup) return false;
+    return opts.accounts.createInvite(phone).then(() => true, () => false);
+  }
+
+  /** The assistant for an inbound call from a number with no account. Undefined when that number may not sign up. */
   async function offerFor(phone: string) {
-    if (!(await opts.accounts.hasInviteFor(phone).catch(() => false))) return undefined;
+    if (!opts.openSignup && !(await opts.accounts.hasInviteFor(phone).catch(() => false))) return undefined;
     const token = randomBytes(18).toString("hex");
     offers.set(token, phone);
     expire(offers, token);
     return {
       name: "Sign-up offer",
-      firstMessage: "Hi, this is a personal agent. This number has an invite but no account yet. Would you like to set one up now? It takes about a minute.",
+      firstMessage: "Hi, this is a personal agent. I do not have an account for this number. Are you here to register? It takes about a minute.",
       ...TURN_TAKING,
       maxDurationSeconds: 120,
       model: {
@@ -56,7 +70,7 @@ export function createVapiSignup(opts: VapiSignupOptions) {
           {
             role: "system",
             content:
-              "You offer to set up an account. If the caller says yes, call request_signup, then say exactly: I will call you back on this number in a few seconds to set it up. Goodbye. Then end the call. If they say no, say goodbye and end the call. Do not collect any details on this call, and never ask for a passcode here. Keep every reply under two sentences.",
+              "The caller's number has no account. You asked whether they are here to register. If they say yes, call request_signup. When it returns, say the sentence in its result word for word, and only then end the call. Never end the call with only a goodbye. If they say no, or they wanted something else, say that this agent only works for registered numbers, say goodbye and end the call. If they ask what this is, say in one sentence: a personal agent that pays bills and runs errands for you, and only moves money after you approve it with a passcode. Do not collect any details on this call, and never ask for a passcode here. Keep every reply under two sentences.",
           },
         ],
         tools: [fn("request_signup", "The caller wants an account. Schedules a call back to their number.", `${base}/api/vapi/signup-offer?token=${token}`), { type: "endCall" }],
@@ -131,9 +145,10 @@ export function createVapiSignup(opts: VapiSignupOptions) {
       const phone = offers.get(token);
       if (!phone) return { status: 404, json: { error: "no such call" } };
       offers.delete(token);
+      if (!(await allow(phone))) return answer(calls, "Say: I cannot register this number right now. Goodbye. Then end the call.");
       // After this call has ended, so the line is free.
       setTimeout(() => void callToSignUp(phone), opts.callBackDelayMs ?? 8000);
-      return answer(calls, "Scheduled.");
+      return answer(calls, "Say exactly: I will call you back on this number in a few seconds to set it up. Goodbye. Then end the call.");
     }
 
     const s = signups.get(token);
@@ -152,7 +167,8 @@ export function createVapiSignup(opts: VapiSignupOptions) {
       const r = await opts.accounts.registerVerifiedPhone({ phone: s.phone, name: String(a.name ?? ""), passcode: first, dailyCapUsd: Number(a.dailyCapUsd) });
       signups.delete(token);
       await opts.onRegistered?.({ ...r, phone: s.phone, name: String(a.name ?? "") }).catch(() => {});
-      return answer(calls, "Say: Your account is ready. You can call or text this number any time, and I am sending you a text with a link to connect Telegram. I will only pay anything after you approve it with your passcode. Goodbye. Then end the call.");
+      const closing = opts.closingFor?.(s.phone);
+      return answer(calls, `Say: Your account is ready. You can call or text this number any time. I will only pay anything after you approve it with your passcode. ${closing ?? "I am sending you a text with a link to connect Telegram."} Goodbye. Then end the call.`);
     } catch (e) {
       const why = e instanceof RegistrationFailed ? e.message : "Something went wrong on our side.";
       if (!(e instanceof RegistrationFailed)) console.error(`[signup] ${(e as Error).message}`);
@@ -160,5 +176,10 @@ export function createVapiSignup(opts: VapiSignupOptions) {
     }
   }
 
-  return { offerFor, callToSignUp, handle };
+  /** For a text from an unknown number: starts the sign-up call when that number may sign up. */
+  async function startFor(phone: string): Promise<boolean> {
+    return (await allow(phone)) && callToSignUp(phone);
+  }
+
+  return { offerFor, callToSignUp, startFor, handle, openSignup: Boolean(opts.openSignup) };
 }

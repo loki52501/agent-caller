@@ -17,6 +17,8 @@ export type TelegramDeps = {
   userFor?: (chatId: string) => Promise<string | undefined>;
   /** The chat to message for a user who is not in `users`. */
   chatFor?: (userId: string) => Promise<string | undefined>;
+  /** Any message from a chat that belongs to no account. Returns the reply to send; without it the chat gets one generic line. */
+  onUnknown?: (chatId: string, text: string, ref: MessageRef) => Promise<string>;
   /** "/start <code>" from a chat nobody owns yet: links the chat to an account. Returns the reply to send. */
   onStart?: (code: string, chatId: string) => Promise<string>;
   /** Called first on every message. A consumed message stops here. */
@@ -84,7 +86,7 @@ export function createTelegram(deps: TelegramDeps) {
     }
     const userId = deps.users?.[String(m.chat.id)] ?? (await deps.userFor?.(String(m.chat.id)));
     if (!userId) {
-      await send(m.chat.id, "This number is not set up for this agent.");
+      await send(m.chat.id, deps.onUnknown ? await deps.onUnknown(String(m.chat.id), m.text, ref) : "This chat is not set up for this agent.");
       return;
     }
     if (deps.intercept) {
@@ -124,5 +126,18 @@ export function createTelegram(deps: TelegramDeps) {
     }
   }
 
-  return { pollOnce, run, sendToUser, deleteMessage };
+  /** Sends a picture, such as a browser screenshot, to the user's chat. False when they have no chat. */
+  const sendPhotoToUser = async (userId: string, image: Uint8Array, caption?: string): Promise<boolean> => {
+    const known = Object.entries(deps.users ?? {}).find(([, u]) => u === userId)?.[0];
+    const chatId = Number(known ?? (await deps.chatFor?.(userId)));
+    if (!Number.isFinite(chatId)) return false;
+    const form = new FormData();
+    form.set("chat_id", String(chatId));
+    if (caption) form.set("caption", caption.slice(0, 1000));
+    form.set("photo", new Blob([image as BlobPart], { type: "image/png" }), "screenshot.png");
+    const res = await http(`https://api.telegram.org/bot${deps.token}/sendPhoto`, { method: "POST", body: form });
+    return res.ok;
+  };
+
+  return { pollOnce, run, sendToUser, sendPhotoToUser, sendToChat: send, deleteMessage };
 }

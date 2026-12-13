@@ -60,7 +60,7 @@ describe("telegram channel", () => {
     const t = setup([{ id: 1, chat: 999, text: "pay my rent" }]);
     await t.bot.pollOnce();
     expect(t.seen).toEqual([]);
-    expect(t.sent()).toEqual(["This number is not set up for this agent."]);
+    expect(t.sent()).toEqual(["This chat is not set up for this agent."]);
   });
 
   it("stops a login reply before the message handler and deletes it", async () => {

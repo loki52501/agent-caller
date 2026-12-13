@@ -19,7 +19,8 @@ export function checkLogin(name: string, password: string): boolean {
   const pass = process.env.CONSOLE_PASSWORD?.trim();
   if (!user || !pass) return false;
   const okUser = equal(name.trim().toLowerCase(), user.toLowerCase());
-  const okPass = equal(password, pass);
+  // Spaces picked up when pasting are not part of the password.
+  const okPass = equal(password.trim(), pass);
   return okUser && okPass;
 }
 
