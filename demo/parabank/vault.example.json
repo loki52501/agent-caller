@@ -1,0 +1,10 @@
+{
+  "owner": "Kai Testuser (ParaBank demo account, fake data)",
+  "sites": {
+    "parabank": {
+      "url": "https://parabank.parasoft.com/parabank/index.htm",
+      "username": "PARABANK_USERNAME",
+      "password": "PARABANK_PASSWORD"
+    }
+  }
+}

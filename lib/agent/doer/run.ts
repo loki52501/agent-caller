@@ -7,10 +7,11 @@ import { config } from "../../config";
 import { model } from "../../llm";
 import { notte, stopSession } from "../../notte";
 import { flushTraces, getCurrentTraceId, initTracing, observe, updateCurrentTrace } from "../../tracing";
-import type { GateDecision, PaymentIntent, Report, RunChore } from "../../trust/contracts";
+import type { GateDecision, PaymentIntent, Report, RunChore, Step } from "../../trust/contracts";
 import { runGate } from "../gatekeeper/decide";
 import { modelObjector } from "../gatekeeper/objector";
 import { pageSnapshot } from "../gatekeeper/snapshot";
+import { mistakeReport, retryPrompt, shouldRetry, tapSteps } from "./mistakes";
 import { doerSystem } from "./prompt";
 import { buildDoerTools, type DoerCtx, type Vault } from "./tools";
 
@@ -19,7 +20,8 @@ const APPROVED: GateDecision["state"][] = ["approved", "submitted", "receipt_ok"
 
 export const runChore: RunChore = async (req, deps) => {
   initTracing();
-  const { store } = deps;
+  const attemptSteps: Step[] = [];
+  const store = tapSteps(deps.store, attemptSteps);
   const read = (f: string) => readFile(path.join(req.workspaceDir, f), "utf8");
   const [rules, sites, vaultRaw, lessons] = await Promise.all([read("RULES.md"), read("SITES.md"), read("vault.json"), store.lessonsFor(req.userId)]);
   const vault = JSON.parse(vaultRaw) as Vault;
@@ -37,25 +39,42 @@ export const runChore: RunChore = async (req, deps) => {
         snapshot: () => pageSnapshot(sessionId),
         objector: modelObjector(req.instruction, rules, store),
       });
-    let error: string | undefined;
+    let report: Report | undefined;
+    let prompt = req.instruction;
     try {
-      await generateText({
-        model: model(),
-        system: doerSystem({ rules, sites, lessons }),
-        prompt: req.instruction,
-        tools: buildDoerTools(ctx, gate),
-        stopWhen: [stepCountIs(MAX_STEPS), hasToolCall("finish")],
-        onStepFinish: async (st) => {
-          if (st.text) await store.recordStep({ runId: req.runId, kind: "reasoning", persona: "doer", output: st.text });
-        },
-      });
-    } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
+      for (let attempt = 1; ; attempt++) {
+        attemptSteps.length = 0;
+        ctx.finished = undefined;
+        ctx.fresh = false;
+        let error: string | undefined;
+        try {
+          await generateText({
+            model: model(),
+            system: doerSystem({ rules, sites, lessons }),
+            prompt,
+            tools: buildDoerTools(ctx, gate),
+            stopWhen: [stepCountIs(MAX_STEPS), hasToolCall("finish")],
+            onStepFinish: async (st) => {
+              if (st.text) await store.recordStep({ runId: req.runId, kind: "reasoning", persona: "doer", output: st.text });
+            },
+          });
+        } catch (e) {
+          error = e instanceof Error ? e.message : String(e);
+        }
+        report = await buildReport(ctx, error);
+        if (!shouldRetry(report, attempt, Boolean(await store.findReceipt(req.runId)))) {
+          if (attempt > 1) report = { ...report, summary: `${report.summary} (after ${attempt} attempts)` };
+          break;
+        }
+        const mistakes = mistakeReport(attemptSteps, report);
+        await store.recordStep({ runId: req.runId, kind: "reasoning", persona: "doer", tool: "retry", input: { failedAttempt: attempt }, output: { mistakes } });
+        prompt = retryPrompt(req.instruction, attempt + 1, mistakes);
+      }
     } finally {
       await stopSession(sessionId);
       await flushTraces();
     }
-    return buildReport(ctx, error);
+    return report!;
   });
 };
 
