@@ -88,6 +88,12 @@ describe("converse", () => {
 });
 
 describe("systemPrompt", () => {
+  it("tells the model to ask when a request is vague, and not to ask what memory already answers", () => {
+    const p = systemPrompt([{ kind: "preference", key: "movie seats", value: "back row, aisle", updatedAt: "2026-12-13T00:00:00Z" }]);
+    expect(p).toContain("If the request is vague, ask before you act");
+    expect(p).toContain("movie seats: back row, aisle");
+  });
+
   it("says there is nothing yet for a new user", () => {
     expect(systemPrompt([])).toContain("- nothing yet");
   });
