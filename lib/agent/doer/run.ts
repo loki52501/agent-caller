@@ -27,6 +27,10 @@ import { sendScreenshot } from "./user-tools";
 import { buildDoerTools, type DoerCtx, type Vault } from "./tools";
 
 const MAX_STEPS = 100;
+// A live chore gets a smaller budget than a benchmark run: 40 tool calls, one attempt. finish ends it; when the
+// budget runs out first, the run ends with what it has and the talking model decides whether to try another way.
+const maxSteps = (mode: string) => (mode === "bench" ? MAX_STEPS : Math.max(8, Number(process.env.DOER_MAX_STEPS || 40)));
+const maxAttempts = (mode: string) => (mode === "bench" ? 3 : Math.max(1, Number(process.env.DOER_MAX_ATTEMPTS || 1)));
 const APPROVED: GateDecision["state"][] = ["approved", "submitted", "receipt_ok", "receipt_mismatch"];
 
 const keepOpenMs = () => Math.max(0, Number(process.env.KEEP_BROWSER_SECONDS ?? 0)) * 1000; // off unless the long-running agent turns it on
@@ -109,11 +113,11 @@ export const runChore: RunChore = async (req, deps) => {
             system,
             // Every step sees the notes so far (browser-use and Magentic-One re-show the plan and facts each step),
             // and a warning when the step budget is nearly spent.
-            prepareStep: ({ stepNumber }) => ({ system: system + stepContext(ctx.notes, stepNumber) }),
+            prepareStep: ({ stepNumber }) => ({ system: system + stepContext(ctx.notes, stepNumber, maxSteps(req.mode)) }),
             prompt,
             // Live: plus the tools the toolsmith composed from these (tools/composed). Bench runs keep the fixed set.
             tools: req.mode === "bench" ? buildDoerTools(ctx, gate) : await withComposed(buildDoerTools(ctx, gate), ctx),
-            stopWhen: [stepCountIs(MAX_STEPS), () => ctx.finished !== undefined, () => ctx.loginRefused !== undefined],
+            stopWhen: [stepCountIs(maxSteps(req.mode)), () => ctx.finished !== undefined, () => ctx.loginRefused !== undefined],
             onStepFinish: async (st) => {
               if (st.text) await store.recordStep({ runId: req.runId, kind: "reasoning", persona: "doer", output: st.text });
             },
@@ -122,7 +126,7 @@ export const runChore: RunChore = async (req, deps) => {
           error = e instanceof Error ? e.message : String(e);
         }
         report = await buildReport(ctx, error);
-        if (!shouldRetry(report, attempt, ctx.committed === true || Boolean(await store.findReceipt(req.runId)))) {
+        if (attempt >= maxAttempts(req.mode) || !shouldRetry(report, attempt, ctx.committed === true || Boolean(await store.findReceipt(req.runId)))) {
           if (attempt > 1) report = { ...report, summary: `${report.summary} (after ${attempt} attempts)` };
           break;
         }
@@ -150,10 +154,10 @@ export const runChore: RunChore = async (req, deps) => {
 };
 
 /** What is added to the system prompt at each step: the doer's notes, and near the step limit a warning to wrap up. */
-export function stepContext(notes: string[] | undefined, stepNumber: number): string {
+export function stepContext(notes: string[] | undefined, stepNumber: number, max = MAX_STEPS): string {
   const n = notes?.length ? `\n\nYour notes so far (written with note):\n${notes.join("\n")}` : "";
-  const left = MAX_STEPS - stepNumber;
-  const budget = stepNumber >= MAX_STEPS * 0.75 ? `\n\nYou have about ${left} steps left. Stop exploring: do the remaining required submissions now, then report and finish.` : "";
+  const left = max - stepNumber;
+  const budget = stepNumber >= max * 0.75 ? `\n\nYou have about ${left} steps left. Stop exploring: do the remaining required submissions now, then call finish with an honest summary of what is done and what is left. The run is cut off when the steps run out.` : "";
   return n + budget;
 }
 

@@ -313,7 +313,7 @@ const billOfRun = (intent: PaymentIntent) => queues.get(intent.userId)?.list().f
 // its memory and tools, and it decides what happens next: report it, start the chore again another way, or ask the
 // user for the one thing that is missing. Two automatic tries per user in ten minutes, so it cannot spin.
 const autoTries = new Map<string, { n: number; at: number }>();
-const MAX_AUTO_TRIES = Number(process.env.MAX_AUTO_TRIES || 2);
+const MAX_AUTO_TRIES = Number(process.env.MAX_AUTO_TRIES || 1);
 async function decideNext(userId: string, instruction: string, status: string, result: string, fallback: string): Promise<string> {
   if (process.env.ORCHESTRATE === "off") return fallback;
   const t = autoTries.get(userId);
