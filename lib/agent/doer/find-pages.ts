@@ -3,7 +3,7 @@ import { evalRaw, parseEvaluated } from "./page";
 /** Pages sites often have but do not link from their menus (service stop/start, cancel, move, claims). */
 export const COMMON_PATHS = [
   "/service", "/service/stop", "/service/start", "/cancel", "/cancel-service", "/move", "/account", "/settings",
-  "/billing", "/autopay", "/plan", "/subscription", "/help", "/support", "/claims", "/dispute", "/report",
+  "/billing", "/autopay", "/cards", "/limits", "/security", "/lock", "/replace", "/plan", "/subscription", "/help", "/support", "/claims", "/dispute", "/report",
 ];
 
 export type FoundPage = { path: string; title: string };
