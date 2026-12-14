@@ -12,7 +12,7 @@ import { runChore } from "../lib/agent/doer/run";
 import { ChatConfirmer, parseAskThresholdCents, parseAskThresholdsByFunds } from "../lib/trust/confirmers/chat";
 import { fundsKind } from "../lib/trust/confirmers/funds";
 
-const { values } = parseArgs({ options: { "bench-dir": { type: "string" }, task: { type: "string" }, world: { type: "string" } } });
+const { values } = parseArgs({ options: { "tasks-dir": { type: "string", default: "tasks" }, "bench-dir": { type: "string" }, task: { type: "string" }, world: { type: "string" } } });
 const world = (values.world ?? process.env.BAYLINE_BASE_URL ?? "").replace(/\/$/, "");
 if (!values["bench-dir"] || !values.task || !world) {
   console.error("usage: scripts/bench-task.ts --bench-dir <dir> --task <id> [--world <url>]  (or set BAYLINE_BASE_URL)");
@@ -20,7 +20,7 @@ if (!values["bench-dir"] || !values.task || !world) {
 }
 process.env.BAYLINE_BASE_URL = world;
 
-const taskDir = path.join(values["bench-dir"], "tasks", values.task);
+const taskDir = path.join(values["bench-dir"], values["tasks-dir"] ?? "tasks", values.task);
 const workspaceDir = path.join(taskDir, "environment", "workspace");
 const health = (await (await fetch(`${world}/__health`)).json()) as { task?: string };
 if (health.task !== values.task) {
