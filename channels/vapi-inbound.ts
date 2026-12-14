@@ -48,6 +48,7 @@ const VOICE_RULES = [
   "When a chore will take a while, say you will call back when it is finished or if there is a problem, and ask if there is anything else. Anything else they ask runs alongside.",
   "Never read out a passcode, password or card number, and never ask for one on this call. Payments are approved on a separate call back with the keypad.",
   "If a chore needs a login for a site, or a form to fill in, the caller gets it in their Telegram chat, and they reply there. When the caller asks to log in to, connect or link a site, call link_site at once; for a card, link_payment. Never say that something is being sent or was sent unless a tool result in this call said so: saying it without a tool call sends nothing. Repeat what the tool returned, in one sentence. If they have no Telegram chat connected, tell them to open Telegram, message the agent's bot and send their mobile number to connect it. Texts are not working today. Never ask them to say a username or password on the call, and if they start to, stop them.",
+  "If you opened this call by asking for the caller's choice or answer for a running chore, call answer_question with what they say, then tell them you passed it on. If you opened by reporting a result with options, and they choose one, start it with start_chore.",
   "When they ask what is due, call due_bills.",
 ].join(" ");
 
@@ -102,6 +103,7 @@ export function createVapiInbound(opts: VapiInboundOptions) {
           fn("link_site", "Send the caller a short login form for one of their own sites, in their Telegram chat. They reply there and it is saved in their vault. Call it as soon as they ask to log in to, connect or link a site.", { site: { type: "string", description: "The site's address, such as letterboxd.com" } }, ["site"]),
           fn("link_payment", "Send the caller the link, to their Telegram chat, to add a card to their payment wallet."),
           fn("past_chores", "The caller's finished chores, newest first, with the exact instruction of each. Use when they ask to do one again."),
+          fn("answer_question", "A running chore asked the caller a question and they have just answered on this call. Pass the answer on.", { answer: { type: "string" } }, ["answer"]),
           fn("status", "One line on the caller's chores."),
           fn("remember", "Save a lasting preference or fact about the caller.", { kind, key: { type: "string" }, value: { type: "string" } }, ["kind", "key", "value"]),
           fn("forget", "Remove one remembered item.", { kind, key: { type: "string" } }, ["kind", "key"]),

@@ -163,6 +163,8 @@ export type ConverseDeps = {
   linkPayment?: () => Promise<string>;
   /** The user's finished chores, newest first, so one can be done again. */
   pastChores?: () => Promise<Array<{ instruction: string; status: string; startedAt: string }>>;
+  /** Gives a running chore the user's answer to the question it asked. Resolves with what to tell them. */
+  answerPending?: (answer: string) => Promise<string>;
   /** One line on the user's latest run. */
   status: () => Promise<string>;
 };

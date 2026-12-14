@@ -128,6 +128,11 @@ export function buildTools(userId: string, deps: ConverseDeps) {
       inputSchema: z.object({}),
       execute: async () => ({ chores: deps.pastChores ? await deps.pastChores() : [] }),
     }),
+    answer_question: tool({
+      description: "A running chore asked the user a question (a choice between options, a detail for a form) and they have just answered. Pass their answer on, in their words or as the option number.",
+      inputSchema: z.object({ answer: z.string() }),
+      execute: async ({ answer }: { answer: string }) => ({ result: deps.answerPending ? await deps.answerPending(answer) : "Nothing is waiting for an answer." }),
+    }),
     status: tool({
       description: "One line on the user's latest chore.",
       inputSchema: z.object({}),

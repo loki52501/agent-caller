@@ -136,6 +136,8 @@ const say = (userId: string, text: string) => telegram.sendToUser(userId, text).
 let confirmer: Confirmer;
 // When approval is by phone, the user is told the result by a call back too.
 let callBack: ((text: string, userId: string) => Promise<boolean>) | undefined;
+// A call back that is a conversation: the user can answer it and the talking agent acts on the answer.
+let callAgent: ((userId: string, opening: string) => Promise<boolean>) | undefined;
 if (process.env.CONFIRMER === "vapi") {
   // Sign-up with no web page: an invited number calls or texts, and the agent calls back to set the account up.
   const signup = accounts
@@ -207,6 +209,20 @@ if (process.env.CONFIRMER === "vapi") {
   await vapi.serve(8791);
   confirmer = vapi.confirmer;
   callBack = vapi.announce;
+  // A call back the user can answer: the same talking agent as on an inbound call, with its tools, opening with
+  // what it has to say. Used for results and for questions, so "option two" on the phone carries the chore on.
+  callAgent = async (userId, opening) => {
+    const to = (await contactOf(userId)).phone;
+    if (!to) return false;
+    const assistant = await inbound.assistantFor(userId);
+    const res = await fetch("https://api.vapi.ai/call", {
+      method: "POST",
+      headers: { authorization: `Bearer ${env("VAPI_API_KEY")}`, "content-type": "application/json" },
+      body: JSON.stringify({ phoneNumberId: env("VAPI_PHONE_NUMBER_ID"), customer: { number: to }, assistant: { ...assistant, firstMessage: opening.replace(/https?:\/\/\S+/g, "a link I sent to your chat").replace(/\s+/g, " ").slice(0, 700) } }),
+    }).catch(() => undefined);
+    if (!res?.ok) console.error(`[agent] could not place the call back: HTTP ${res?.status ?? "no answer"}`);
+    return Boolean(res?.ok);
+  };
 } else if (process.env.CONFIRMER === "voice") {
   serveVoiceWebhooks(8790);
   const twilio = { accountSid: env("TWILIO_ACCOUNT_SID"), authToken: env("TWILIO_AUTH_TOKEN"), from: env("TWILIO_PHONE_NUMBER") };
@@ -241,6 +257,12 @@ const reach = createUserChannel({
   },
   sendPhoto: (userId, image, caption) => telegram.sendPhotoToUser(userId, image, caption),
 });
+// A question from a running chore also rings the user: they can answer it on the call and it reaches the chore.
+const askInChat = reach.channel.ask.bind(reach.channel);
+reach.channel.ask = (userId, question, fields, timeoutMs) => {
+  void callAgent?.(userId, `I need your answer to carry on with your chore. ${question} Tell me your choice.`).catch(() => false);
+  return askInChat(userId, question, fields, timeoutMs);
+};
 setUserChannel(reach.channel);
 intercepts.push(reach.intercept);
 
@@ -291,7 +313,7 @@ try {
 /** The user always hears how a chore ended: in the chat, by a call back when approval is by phone, and by text if the call fails. */
 async function tellResult(userId: string, text: string) {
   await say(userId, text);
-  const called = callBack ? await callBack(text, userId).catch(() => false) : false;
+  const called = (callAgent ? await callAgent(userId, text).catch(() => false) : false) || (callBack ? await callBack(text, userId).catch(() => false) : false);
   const phone = called ? undefined : (await contactOf(userId)).phone;
   if (phone && sms) {
     const r = await sendSms(sms, phone, text);
@@ -462,6 +484,10 @@ function depsFor(userId: string): ConverseDeps {
     linkSite: (site) => links.linkSite(userId, site),
     linkPayment: () => links.linkPayment(userId),
     pastChores: async () => ("recentRuns" in store ? await (store as unknown as PgStore).recentRuns(userId) : []).map(({ instruction, status, startedAt }) => ({ instruction: instruction.slice(0, 500), status, startedAt })),
+    answerPending: async (answer) => {
+      const r = await reach.intercept({ userId, text: answer });
+      return r.consumed ? (r.reply ?? "Passed on to the chore.") : "No chore is waiting for an answer right now.";
+    },
     status: () => status(userId),
   };
 }
