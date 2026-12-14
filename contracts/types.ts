@@ -161,6 +161,8 @@ export type ConverseDeps = {
   linkSite?: (site: string) => Promise<string>;
   /** Sends the user the link to add a card to their payment wallet. Resolves with what to tell them. */
   linkPayment?: () => Promise<string>;
+  /** The user's finished chores, newest first, so one can be done again. */
+  pastChores?: () => Promise<Array<{ instruction: string; status: string; startedAt: string }>>;
   /** One line on the user's latest run. */
   status: () => Promise<string>;
 };

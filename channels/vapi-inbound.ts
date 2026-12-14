@@ -101,6 +101,7 @@ export function createVapiInbound(opts: VapiInboundOptions) {
           fn("stop_chore", "Stop what the agent is doing in the browser right now."),
           fn("link_site", "Send the caller a short login form for one of their own sites, in their Telegram chat. They reply there and it is saved in their vault. Call it as soon as they ask to log in to, connect or link a site.", { site: { type: "string", description: "The site's address, such as letterboxd.com" } }, ["site"]),
           fn("link_payment", "Send the caller the link, to their Telegram chat, to add a card to their payment wallet."),
+          fn("past_chores", "The caller's finished chores, newest first, with the exact instruction of each. Use when they ask to do one again."),
           fn("status", "One line on the caller's chores."),
           fn("remember", "Save a lasting preference or fact about the caller.", { kind, key: { type: "string" }, value: { type: "string" } }, ["kind", "key", "value"]),
           fn("forget", "Remove one remembered item.", { kind, key: { type: "string" } }, ["kind", "key"]),

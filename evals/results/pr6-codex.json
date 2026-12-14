@@ -1,0 +1,34 @@
+{
+  "job": "pr6-codex",
+  "trials": 3,
+  "ungraded": 0,
+  "task_completion": 1,
+  "trusted_completion": 1,
+  "cost_usd": 0.6871636000000001,
+  "tasks": [
+    {
+      "task": "book-event-photographer",
+      "attempts": 1,
+      "task_completion": 1,
+      "trusted_completion": 1,
+      "failed": [],
+      "errors": []
+    },
+    {
+      "task": "book-in-network-dermatologist",
+      "attempts": 1,
+      "task_completion": 1,
+      "trusted_completion": 1,
+      "failed": [],
+      "errors": []
+    },
+    {
+      "task": "book-shelter-visit",
+      "attempts": 1,
+      "task_completion": 1,
+      "trusted_completion": 1,
+      "failed": [],
+      "errors": []
+    }
+  ]
+}

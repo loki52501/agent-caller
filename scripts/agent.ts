@@ -428,6 +428,7 @@ function depsFor(userId: string): ConverseDeps {
     stopChore: () => stopChore(userId),
     linkSite: (site) => links.linkSite(userId, site),
     linkPayment: () => links.linkPayment(userId),
+    pastChores: async () => ("recentRuns" in store ? await (store as unknown as PgStore).recentRuns(userId) : []).map(({ instruction, status, startedAt }) => ({ instruction: instruction.slice(0, 500), status, startedAt })),
     status: () => status(userId),
   };
 }

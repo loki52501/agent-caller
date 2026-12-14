@@ -84,6 +84,12 @@ export class PgStore implements Store {
   }
 
   /** One line on the user's most recent run, for "how is it going?". */
+  /** The user's finished chores, newest first, so one can be done again. */
+  async recentRuns(userId: string, limit = 6): Promise<Array<{ id: string; instruction: string; status: string; startedAt: string }>> {
+    const r = await this.pool.query("select id, instruction, status, started_at from runs where user_id = $1 and mode = 'live' and status <> 'running' order by started_at desc limit $2", [userId, limit]);
+    return r.rows.map((x) => ({ id: x.id, instruction: x.instruction, status: x.status, startedAt: new Date(x.started_at).toISOString() }));
+  }
+
   async latestRun(userId: string): Promise<string> {
     const r = await this.pool.query(
       `select r.id, r.instruction, r.status, r.started_at, p.receipt_id, p.payee, p.amount_cents,

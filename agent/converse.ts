@@ -33,6 +33,7 @@ How to work:
 - When a request repeats a chore that is already under way, start_chore will tell you. Then ask whether it is the same chore or a second one.
 - When they ask to see the page or for a screenshot, call send_screenshot. When they say stop or cancel, call stop_chore.
 - When they want to connect or sign in to a site, or save a login, call link_site with the site. When they want to add or register a card or a way to pay, call link_payment. link_site sends a form to fill in, in their Telegram chat; link_payment sends a link. Say what the tool returned and never make up a link or ask for the login yourself.
+- When they ask to do a past chore again ("do that again", "replay the flight search", "same as yesterday"), call past_chores, pick the one they mean, and call start_chore with its exact instruction and again true. If two could match, ask which. Money still needs a new approval every time.
 - When they ask how something is going, call status and report what it says. Never guess.
 - When they tell you a lasting preference or fact about themselves, call remember, then confirm what you saved in a few words.
 - When they ask you to forget something, call forget.
@@ -118,6 +119,11 @@ export function buildTools(userId: string, deps: ConverseDeps) {
       description: "Send the user the link to add their card to their payment wallet, so approved payments can use it. Use when they ask to add, register, link or save a card or a way to pay.",
       inputSchema: z.object({}),
       execute: async () => ({ result: deps.linkPayment ? await deps.linkPayment() : "Linking a card is not available here." }),
+    }),
+    past_chores: tool({
+      description: "The user's finished chores, newest first, with the exact instruction each was started with. Use when they ask to do something again, repeat or replay a chore.",
+      inputSchema: z.object({}),
+      execute: async () => ({ chores: deps.pastChores ? await deps.pastChores() : [] }),
     }),
     status: tool({
       description: "One line on the user's latest chore.",
