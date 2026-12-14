@@ -13,6 +13,7 @@ const BY_TOOL: Record<string, Primitive> = {
   // observe
   observe: "observe",
   read_page: "observe",
+  find_seats: "observe",
   persona_inbox: "observe",
   status: "observe",
   // reason

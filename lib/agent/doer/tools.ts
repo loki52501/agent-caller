@@ -4,6 +4,7 @@ import { tool } from "ai";
 import { z } from "zod";
 import { notte } from "../../notte";
 import { observe as traced } from "../../tracing";
+import { readSeatMap } from "./seats";
 import { judgeable, type ClickJudge } from "../gatekeeper/click-judge";
 import { makeIntent } from "../../trust/intent";
 import { checkReceipt } from "../../trust/receipt";
@@ -153,7 +154,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         }, input),
       );
       await ctx.store.recordStep({ runId: ctx.req.runId, kind: "tool_call", persona: "doer", tool: name, input: scrub(input), output: out });
-      if (!["observe", "note", "find_pages", "finish"].includes(name)) {
+      if (!["observe", "note", "find_pages", "find_seats", "finish"].includes(name)) {
         const o = out as Record<string, unknown> | undefined;
         const res = o?.blocked ? "BLOCKED" : o?.success === false || o?.ok === false || o?.error ? "failed" : String(o?.message ?? o?.state ?? o?.reply ?? "ok");
         (ctx.actions ??= []).push(`${name} ${JSON.stringify(scrub(input)).slice(0, 220)} -> ${res.slice(0, 120)}`);
@@ -301,6 +302,11 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         const pages = await findPages(ctx.sessionId);
         return pages.length ? { pages, hint: "goto one of these paths on this site" } : { pages, hint: "No extra pages found." };
       }),
+    }),
+    find_seats: tool({
+      description: "On a seat map (cinema, theatre, flight, event): read the whole map in one call. Returns the rows from the back, each with how many seats are free and taken, and for the free seats nearest the middle a label and a selector you can pass to click. Use it instead of reading the map through observe. Read only.",
+      inputSchema: z.object({}),
+      execute: step("find_seats", async () => readSeatMap(ctx.sessionId)),
     }),
     observe: tool({
       description: "Look at the current page: URL, readable text, interactive elements (ids like B1, I2) and form fields (CSS selectors).",
@@ -499,7 +505,9 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         "Checkout only, after propose_payment returned 'approved': fill the card fields from the user's Notte wallet. Give the CSS selector of each card input you can see (number, holder, expiry, cvv). You never see or type the card; Notte fills it inside the browser. Refused before approval. It does not submit: the pay button still needs the approved click.",
       inputSchema: z.object({ fields: z.object({ number: z.string().optional(), holder: z.string().optional(), expiry: z.string().optional(), cvv: z.string().optional() }) }),
       execute: step("fill_card", async ({ fields }: { fields: { number?: string; holder?: string; expiry?: string; cvv?: string } }) => {
-        const r = await fillCard(ctx, fields);
+        // Test wallet unless the owner turned real payments on (NOTTE_PAYMENT_MODE=live). Either way the payment was
+        // approved by passcode first, and Notte asks the user to approve the spend again.
+        const r = await fillCard(ctx, fields, { mode: process.env.NOTTE_PAYMENT_MODE === "live" ? "live" : "test" });
         ctx.fresh = false;
         return r;
       }),
