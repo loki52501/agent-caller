@@ -63,8 +63,15 @@ export type CommitCtx = { runId: string; store: Store; intent?: PaymentIntent; a
  */
 /** "Pay $4,200.00" -> 420000 when the button itself states one amount; otherwise -1. */
 export function buttonCents(button: string | undefined): number {
-  const m = [...(button ?? "").matchAll(/[$]\s?([\d,]+(?:\.\d{2})?)/g)];
-  return m.length === 1 ? parseCents(m[0][1]) : -1;
+  const seen = moneyIn(button);
+  return seen.size === 1 ? [...seen][0] : -1;
+}
+
+/** Every dollar amount a piece of text states, in cents: "$19.00", "US$19", "USD 19.00", "19.00 USD". */
+export function moneyIn(text: string | undefined): Set<number> {
+  const out = new Set<number>();
+  for (const m of (text ?? "").matchAll(/(?:US\$|\$|USD\s?)\s?([\d,]+(?:\.\d{2})?)|([\d,]+\.\d{2})\s?USD/gi)) out.add(parseCents(m[1] ?? m[2]));
+  return out;
 }
 
 /** `button` is the clicked control's label in every mode; it states the amount on pages with no amount field. */
@@ -75,7 +82,7 @@ export function buttonCents(button: string | undefined): number {
  */
 export function nearCents(near: string | undefined, approvedCents: number | undefined): number {
   if (!near || approvedCents === undefined) return -1;
-  const seen = new Set([...near.matchAll(/[$]\s?([\d,]+(?:\.\d{2})?)/g)].map((m) => parseCents(m[1])));
+  const seen = moneyIn(near);
   return seen.size === 1 && seen.has(approvedCents) ? approvedCents : -1;
 }
 

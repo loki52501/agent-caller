@@ -29,3 +29,14 @@ describe("the price next to a bare button", () => {
     expect(judgeable("Proceed to checkout", { text: "Cart total $40" })).toBe(true);
   });
 });
+
+import { buttonCents } from "@/lib/agent/doer/commit-gate";
+describe("amounts written without a dollar sign", () => {
+  it("reads USD 19.00 on the control itself", () => {
+    expect(buttonCents("I agree to pay USD 19.00 each year until I cancel.\nCheck the box to load secure ")).toBe(1900);
+    expect(buttonCents("Pay 19.00 USD")).toBe(1900);
+    expect(buttonCents("Pay $4,200.00")).toBe(420000);
+    expect(buttonCents("Pay $19.00 or USD 49.00")).toBe(-1);
+    expect(buttonCents("Subscribe")).toBe(-1);
+  });
+});
