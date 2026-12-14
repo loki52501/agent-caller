@@ -101,7 +101,7 @@ export function createVapiInbound(opts: VapiInboundOptions) {
           fn("send_screenshot", "Send the caller a picture of what the agent's browser shows right now, to their chat."),
           fn("stop_chore", "Stop what the agent is doing in the browser right now."),
           fn("link_site", "Send the caller a short login form for one of their own sites, in their Telegram chat. They reply there and it is saved in their vault. Call it as soon as they ask to log in to, connect or link a site.", { site: { type: "string", description: "The site's address, such as letterboxd.com" } }, ["site"]),
-          fn("link_payment", "Send the caller the link, to their Telegram chat, to add a card to their payment wallet."),
+          fn("link_payment", "Let the caller save a way to pay. method form (default) sends a card form to their Telegram chat; method link sends the link to Notte's payment page instead. Never take a card number on the call.", { method: { type: "string", enum: ["form", "link"] } }),
           fn("past_chores", "The caller's finished chores, newest first, with the exact instruction of each. Use when they ask to do one again."),
           fn("answer_question", "A running chore asked the caller a question and they have just answered on this call. Pass the answer on.", { answer: { type: "string" } }, ["answer"]),
           fn("status", "One line on the caller's chores."),

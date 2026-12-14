@@ -121,9 +121,9 @@ export function buildTools(userId: string, deps: ConverseDeps) {
       execute: async ({ site }: { site: string }) => ({ result: deps.linkSite ? await deps.linkSite(site) : "Linking a site is not available here." }),
     }),
     link_payment: tool({
-      description: "Send the user the link to add their card to their payment wallet, so approved payments can use it. Use when they ask to add, register, link or save a card or a way to pay.",
-      inputSchema: z.object({}),
-      execute: async () => ({ result: deps.linkPayment ? await deps.linkPayment() : "Linking a card is not available here." }),
+      description: "Let the user save a way to pay. method form (the default): send a card form in their Telegram chat; they reply there and the card is saved in their private vault. method link: send the link to Notte's payment page (Stripe Link), where they add the card themselves. Use form unless they ask for the link or the payment page. Use when they ask to add, register, link or save a card or a way to pay.",
+      inputSchema: z.object({ method: z.enum(["form", "link"]).default("form") }),
+      execute: async ({ method }: { method: "form" | "link" }) => ({ result: deps.linkPayment ? await deps.linkPayment(method) : "Saving a card is not available here." }),
     }),
     past_chores: tool({
       description: "The user's finished chores, newest first, with the exact instruction each was started with. Use when they ask to do something again, repeat or replay a chore.",

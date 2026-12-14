@@ -65,14 +65,14 @@ describe("link a site", () => {
 describe("link a card", () => {
   it("sends the wallet link to the wallet owner only", async () => {
     const s = setup();
-    expect(await s.links.linkPayment("demo")).not.toContain("link.example");
+    expect(await s.links.linkPayment("demo", "link")).not.toContain("link.example");
     expect(s.sent[0][1]).toContain("https://link.example/w");
-    expect(await s.links.linkPayment("u2")).toContain("Nothing was sent");
+    expect(await s.links.linkPayment("u2", "link")).toContain("Nothing was sent");
     expect(s.sent).toHaveLength(1);
   });
   it("sends nothing when the wallet is already linked", async () => {
     const s = setup({ wallet: { status: async () => ({ status: "connected" }), connect: async () => { throw new Error("no"); } } });
-    expect(await s.links.linkPayment("demo")).toContain("already linked");
+    expect(await s.links.linkPayment("demo", "link")).toContain("already linked");
     expect(s.sent).toEqual([]);
   });
 });
@@ -93,5 +93,58 @@ describe("a login typed without the LOGIN line", () => {
     expect(r.reply).not.toContain("hunter2");
     expect(s.saved).toEqual([]);
     expect(s.deleted).toEqual([9]);
+  });
+});
+
+import { parseCard } from "../agent/link";
+describe("the card form", () => {
+  const reply = "CARD K7Q2\nname: Kai Lindqvist\nnumber: 4242 4242 4242 4242\nexpiry: 12/30\ncvc: 123";
+  function cardSetup() {
+    const sent: string[] = [];
+    const cards: unknown[] = [];
+    const deleted: unknown[] = [];
+    const remembered: string[] = [];
+    const links = createLinks({
+      send: async (_u, t) => (sent.push(t), true),
+      saveLogin: async () => {},
+      saveCard: async (_u, c) => void cards.push(c),
+      deleteMessage: async (ref) => void deleted.push(ref),
+      wallet: { status: async () => ({ status: "not_connected" }), connect: async () => ({ status: "awaiting_connection", connection_url: "https://link.example/w" }) },
+      walletOwner: () => "demo",
+      remember: async (_u, k, v) => void remembered.push(`${k}=${v}`),
+      code: () => "K7Q2",
+    });
+    return { links, sent, cards, deleted, remembered };
+  }
+  it("reads a card and refuses a bad number without repeating it", () => {
+    expect(parseCard(reply).card).toEqual({ holder: "Kai Lindqvist", number: "4242424242424242", expiry: "12/30", cvc: "123" });
+    const bad = parseCard(reply.replace("4242 4242 4242 4242", "4242 4242 4242 4241"));
+    expect(bad.card).toBeUndefined();
+    expect(bad.problem).not.toMatch(/\d{4}/);
+  });
+  it("saves the reply in the vault, deletes it and never repeats the number", async () => {
+    const s = cardSetup();
+    const told = await s.links.linkPayment("u1");
+    expect(s.sent[0]).toContain("CARD K7Q2");
+    expect(told).toContain("card form");
+    const r = await s.links.intercept({ userId: "u1", text: reply, ref: 5 });
+    expect(r.consumed).toBe(true);
+    expect(r.reply).toContain("ending 4242");
+    expect(r.reply).not.toContain("4242424242424242");
+    expect(s.cards).toHaveLength(1);
+    expect(s.deleted).toEqual([5]);
+    expect(s.remembered.join(" ")).not.toMatch(/\d{13,}/);
+  });
+  it("deletes a card sent with no form open and keeps nothing", async () => {
+    const s = cardSetup();
+    const r = await s.links.intercept({ userId: "u1", text: "my card number is 4242 4242 4242 4242 cvv 123", ref: 6 });
+    expect(r.consumed).toBe(true);
+    expect(s.cards).toEqual([]);
+    expect(s.deleted).toEqual([6]);
+  });
+  it("sends the Notte link when asked for it", async () => {
+    const s = cardSetup();
+    expect(await s.links.linkPayment("demo", "link")).toContain("payment link");
+    expect(s.sent[0]).toContain("https://link.example/w");
   });
 });

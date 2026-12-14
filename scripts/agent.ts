@@ -277,6 +277,12 @@ const links = createLinks({
     if (!vaultId) throw new Error("no vault");
     await userVault(vaultId).save(url, login);
   },
+  saveCard: async (userId, card) => {
+    const { createIdentity, userVault } = await import("../lib/notte-identity");
+    const vaultId = (await createIdentity(userId)).vaultId;
+    if (!vaultId) throw new Error("no vault");
+    await userVault(vaultId).saveCard(card);
+  },
   deleteMessage: async (ref) => {
     const r = ref as { chatId?: number; messageId?: number } | undefined;
     if (r?.chatId !== undefined && r.messageId !== undefined) await telegram.deleteMessage({ chatId: r.chatId, messageId: r.messageId });
@@ -495,7 +501,7 @@ function depsFor(userId: string): ConverseDeps {
     screenshot: () => screenshot(userId),
     stopChore: () => stopChore(userId),
     linkSite: (site) => links.linkSite(userId, site),
-    linkPayment: () => links.linkPayment(userId),
+    linkPayment: (method) => links.linkPayment(userId, method),
     pastChores: async () => ("recentRuns" in store ? await (store as unknown as PgStore).recentRuns(userId) : []).map(({ instruction, status, startedAt }) => ({ instruction: instruction.slice(0, 500), status, startedAt })),
     answerPending: async (answer) => {
       const r = await reach.intercept({ userId, text: answer });

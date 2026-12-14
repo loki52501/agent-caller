@@ -160,7 +160,7 @@ export type ConverseDeps = {
   /** Sends the user a login form for a site in their chat; the reply is saved in their vault. Resolves with what to tell them. */
   linkSite?: (site: string) => Promise<string>;
   /** Sends the user the link to add a card to their payment wallet. Resolves with what to tell them. */
-  linkPayment?: () => Promise<string>;
+  linkPayment?: (method?: "form" | "link") => Promise<string>;
   /** The user's finished chores, newest first, so one can be done again. */
   pastChores?: () => Promise<Array<{ instruction: string; status: string; startedAt: string }>>;
   /** Gives a running chore the user's answer to the question it asked. Resolves with what to tell them. */

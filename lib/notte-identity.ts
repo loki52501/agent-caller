@@ -110,6 +110,10 @@ export type UserVault = {
   loginField(url: string): Promise<"username" | "email">;
   save(url: string, login: { username: string; password: string }): Promise<void>;
   sites(): Promise<string[]>;
+  /** Stores the user's card in their vault. Notte types it into a checkout from placeholders; this process does not read it back. */
+  saveCard(card: { holder: string; number: string; expiry: string; cvc: string }): Promise<void>;
+  /** Whether a card is stored, and the name on it (the name is not a secret, and Notte does not fill it). */
+  cardHolder(): Promise<string | undefined>;
 };
 
 export function userVault(vaultId: string): UserVault {
@@ -126,6 +130,17 @@ export function userVault(vaultId: string): UserVault {
     },
     async sites() {
       return (await v().listCredentials()).map((c) => c.url);
+    },
+    async saveCard({ holder, number, expiry, cvc }) {
+      await notte().vaults.creditCardSet(vaultId, { credit_card: { card_holder_name: holder, card_number: number, card_cvv: cvc, card_full_expiration: expiry } } as never);
+    },
+    async cardHolder() {
+      try {
+        const r = (await notte().vaults.creditCardGet(vaultId)) as { credit_card?: { card_holder_name?: string } };
+        return r.credit_card?.card_holder_name || undefined;
+      } catch {
+        return undefined; // no card in the vault
+      }
     },
   };
 }

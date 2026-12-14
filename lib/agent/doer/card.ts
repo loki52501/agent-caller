@@ -60,13 +60,38 @@ const isInput = (sel: string) => `(() => { const e = document.querySelector(${qu
  * was proposed and approved by the gate (ctx.intent and ctx.approval). Asks Notte for a test-mode spend request for
  * exactly the approved payee and amount, and waits for the user to approve it. Returns field names only.
  */
+async function fillFromVault(ctx: DoerCtx, fields: CardFields, holder: string): Promise<FillCardResult> {
+  const fail = (reason: string, filled: string[] = []): FillCardResult => ({ card_filled: false, filled, reason });
+  const keys = (Object.keys(fields) as (keyof CardFields)[]).filter((k) => fields[k]);
+  if (keys.length === 0) return fail("Give at least one field selector (number, holder, expiry, cvv).");
+  const s = ctx.sessionId;
+  for (const k of keys)
+    if (parseEvaluated<boolean>(await evalRaw(s, isInput(fields[k]!))) !== true) return fail(`The ${k} selector is not a text input on this page.`);
+  const filled: string[] = [];
+  for (const k of keys) {
+    const r = await notte().sessions.execute(s, { type: "fill", selector: fields[k]!, value: k === "holder" ? holder : CARD_PLACEHOLDER[k] });
+    if (!r.success) return fail(`Notte could not fill the ${k} field.`, filled);
+    filled.push(k);
+  }
+  for (const k of keys.filter((k) => k === "expiry" || k === "cvv"))
+    if (parseEvaluated<boolean>(await evalRaw(s, stillPlaceholder(fields[k]!, CARD_PLACEHOLDER[k]))) === true)
+      return fail(`Notte did not swap the ${k} placeholder for this session. Clear it and use hand_off_card instead.`, filled);
+  return { card_filled: true, filled };
+}
+
 export async function fillCard(
   ctx: DoerCtx, fields: CardFields,
   deps: { api?: PaymentsApi; mode?: "test" | "live"; wait?: (ms: number) => Promise<void>; attempts?: number } = {},
 ): Promise<FillCardResult> {
   const fail = (reason: string, extra: Partial<FillCardResult> = {}): FillCardResult => ({ card_filled: false, filled: [], reason, ...extra });
+  if (!ctx.intent || !ctx.approval || ctx.decision?.state !== "approved")
+    return fail("Refused: no approved payment for this page. Fill the non-card fields, call propose_payment, and only after it is approved call fill_card.");
+  // The user's own card, saved in their own vault: Notte types it in from placeholders. Seen live on Notte's test
+  // checkout: number, expiry and security code are swapped in; the name is not, so it is filled from the vault here.
+  const holder = await ctx.userVault?.cardHolder().catch(() => undefined);
+  if (holder) return fillFromVault(ctx, fields, holder);
   if (ctx.req.userId !== sharedWalletUser())
-    return fail("The shared demo wallet is not this user's card. Do not use fill_card. Call hand_off_card so the user types their own card.");
+    return fail("This user has no saved card. Call hand_off_card so they type their own card, and tell them they can save one by asking to add a card.");
   if (!ctx.intent || !ctx.approval || ctx.decision?.state !== "approved")
     return fail("Refused: no approved payment for this page. Fill the non-card fields, call propose_payment, and only after it is approved call fill_card.");
   const keys = (Object.keys(fields) as (keyof CardFields)[]).filter((k) => fields[k]);
