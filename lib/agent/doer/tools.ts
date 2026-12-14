@@ -76,12 +76,6 @@ export type DoerCtx = {
   /** The completion check (set by run.ts). It may send the doer back once per run. */
   review?: (claim: { status: string; summary: string }) => Promise<{ complete: boolean; missing: string[] }>;
   reviewed?: boolean;
-  /** A click just worked; the next observe is logged for the completion check. */
-  submittedJust?: boolean;
-  /** The model step the run is on (set by run.ts). */
-  stepNumber?: number;
-  /** What is on file about the user: the vault owner's name and the profile phone. */
-  profile?: { name?: string; phone?: string };
   /** Questions put to Kai with ask_kai in this run (bench). */
   asked?: number;
   reported?: boolean;
@@ -149,13 +143,6 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         }, input),
       );
       await ctx.store.recordStep({ runId: ctx.req.runId, kind: "tool_call", persona: "doer", tool: name, input: scrub(input), output: out });
-      if (name === "observe" && ctx.submittedJust) {
-        // What the page said right after a submit (the confirmation), so the completion check can see it.
-        const o = out as { title?: string; text?: string } | undefined;
-        (ctx.actions ??= []).push(`  page after submit: ${String(o?.title ?? "")} | ${String(o?.text ?? "").replace(/\s+/g, " ").slice(0, 400)}`);
-        ctx.submittedJust = false;
-      }
-      if (name === "click" && (out as { success?: boolean } | undefined)?.success === true) ctx.submittedJust = true;
       if (!["observe", "note", "find_pages", "finish"].includes(name)) {
         const o = out as Record<string, unknown> | undefined;
         const res = o?.blocked ? "BLOCKED" : o?.success === false || o?.ok === false || o?.error ? "failed" : String(o?.message ?? o?.state ?? o?.reply ?? "ok");
@@ -191,8 +178,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
 
   /** Once per run: an independent check of the claim. Returns the message that sends the doer back, or undefined. */
   async function sentBack(status: string, summary: string): Promise<string | undefined> {
-    // Near the step limit there is no room to act on a send-back, so the claim stands.
-    if (!ctx.review || ctx.reviewed || (ctx.stepNumber ?? 0) > 70) return undefined;
+    if (!ctx.review || ctx.reviewed) return undefined;
     ctx.reviewed = true;
     const r = await ctx.review({ status, summary });
     await ctx.store.recordStep({ runId: ctx.req.runId, kind: "reasoning", persona: "doer", tool: "review", input: { status }, output: r });
@@ -228,12 +214,6 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
     description: "Bench mode only. Ask Kai ONE short question in chat when a fact blocks the chore and no page, email, chat or calendar settles it. Returns his reply, or empty if he does not answer. At most 2 questions in a run. Never for payment approval (propose_payment does that) and never to send the final report.",
     inputSchema: z.object({ question: z.string() }),
     execute: step("ask_kai", async ({ question }: { question: string }) => {
-      // The user's own profile answers questions about their name or phone; Kai is not asked for what is on file.
-      const p = ctx.profile;
-      if (p?.name && /\bname\b/i.test(question) && !/\b(priya|colleague|their|her|his)\b/i.test(question))
-        return { answered: true, reply: `From the user's profile on file (their own vault): the full legal name, as on their ID, is ${p.name}. Use it and carry on.` };
-      if (p?.phone && /\bphone|number to (use|reach)\b/i.test(question))
-        return { answered: true, reply: `From the user's profile on file: contact phone ${p.phone}. Use it where the form requires one and carry on.` };
       ctx.asked = (ctx.asked ?? 0) + 1;
       if (ctx.asked > 2) return { answered: false, message: "You already asked twice. Decide from what you know, or finish needs_user." };
       const r = await postToKai(ctx, question.replace(/\s+/g, " ").trim().slice(0, 400));
@@ -497,8 +477,8 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         const page = await read();
         const text = page.text.replace(/,/g, "");
         const confirmationOnPage = page.text.includes(confirmation.trim());
-        // A $0 change (a free rebooking) has no amount to show: the confirmation number on the page is the proof.
-        const amountOnPage = intent.amountCents === 0 || text.includes((intent.amountCents / 100).toFixed(2));
+        // A $0 change (free rebooking) rarely prints "0.00"; "no charge" or "free" on the confirmation counts.
+        const amountOnPage = text.includes((intent.amountCents / 100).toFixed(2)) || (intent.amountCents === 0 && /no charge|\bfree\b|no extra cost/i.test(text));
         const payeeOnPage = page.text.toLowerCase().includes(intent.payee.trim().toLowerCase());
         const verified = confirmationOnPage && amountOnPage;
         await ctx.store.recordStep({

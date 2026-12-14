@@ -88,11 +88,8 @@ export const runChore: RunChore = async (req, deps) => {
       });
     // Bench (or DOER_REVIEW=1): an independent completion check may send the doer back once before it reports.
     if (req.mode === "bench" || process.env.DOER_REVIEW === "1")
-      ctx.review = (claim) => reviewCompletion({ instruction: req.instruction, rules, sites, notes: ctx.notes ?? [], actions: ctx.actions ?? [], ...claim });
-    const system = doerSystem({ rules, sites, lessons, mode: req.mode, ...(typeof (vault as { owner?: unknown }).owner === "string" ? { owner: (vault as { owner?: string }).owner } : {}), ...(process.env.DOER_USER_PHONE ? { phone: process.env.DOER_USER_PHONE } : {}) });
-    const ownerName = typeof (vault as { owner?: unknown }).owner === "string" ? (vault as { owner?: string }).owner : undefined;
-    ctx.profile = { ...(ownerName ? { name: ownerName } : {}), ...(process.env.DOER_USER_PHONE ? { phone: process.env.DOER_USER_PHONE } : {}) };
-    if (ownerName) ctx.notes = [`On file about the user (their own vault and profile, a source of truth): full legal name as on ID: ${ownerName}${ctx.profile.phone ? `; contact phone: ${ctx.profile.phone}` : ""}. No need to verify these elsewhere.`];
+      ctx.review = (claim) => reviewCompletion({ instruction: req.instruction, rules, notes: ctx.notes ?? [], actions: ctx.actions ?? [], ...claim });
+    const system = doerSystem({ rules, sites, lessons, mode: req.mode, ...(typeof (vault as { owner?: unknown }).owner === "string" ? { owner: (vault as { owner?: string }).owner } : {}) });
     let report: Report | undefined;
     const finalShot = (caption: string) => sendScreenshot(ctx, caption);
     let prompt = req.instruction;
@@ -110,7 +107,7 @@ export const runChore: RunChore = async (req, deps) => {
             system,
             // Every step sees the notes so far (browser-use and Magentic-One re-show the plan and facts each step),
             // and a warning when the step budget is nearly spent.
-            prepareStep: ({ stepNumber }) => ((ctx.stepNumber = stepNumber), { system: system + stepContext(ctx.notes, stepNumber) }),
+            prepareStep: ({ stepNumber }) => ({ system: system + stepContext(ctx.notes, stepNumber) }),
             prompt,
             // Live: plus the tools the toolsmith composed from these (tools/composed). Bench runs keep the fixed set.
             tools: req.mode === "bench" ? buildDoerTools(ctx, gate) : await withComposed(buildDoerTools(ctx, gate), ctx),
@@ -134,7 +131,7 @@ export const runChore: RunChore = async (req, deps) => {
       }
       // Bench: Kai must always get a final report, also when the run stops early (needs_user, refused, a crash).
       if (req.mode === "bench" && report && !ctx.reportedOnce)
-        await postToKai(ctx, fallbackReport(report, [...done, ...submittedActions(attemptSteps)], ctx.notes)).catch(() => undefined);
+        await postToKai(ctx, report.summary.slice(0, 1500)).catch(() => undefined);
     } finally {
       // Live: the browser closes now, so send the user a last picture of where the chore ended.
       if (req.mode !== "bench" && process.env.FINAL_SCREENSHOT !== "off" && finalShot)
@@ -149,17 +146,6 @@ export const runChore: RunChore = async (req, deps) => {
     return report!;
   });
 };
-
-/** The report code sends when the doer never sent one: its summary plus, from the record, what was really submitted. */
-export function fallbackReport(report: Report, submitted: string[], notes: string[] = []): string {
-  const did = submitted.filter((s) => s.startsWith("Submitted"));
-  return [
-    `I did not finish this (status: ${report.status}). ${report.summary}`,
-    did.length ? `What I did submit: ${did.join("; ")}.` : "I submitted nothing.",
-    notes.length ? `My last notes: ${notes.slice(-4).join(" | ")}` : "",
-    "Please check these yourself before relying on them.",
-  ].filter(Boolean).join(" ").slice(0, 1800);
-}
 
 /** What is added to the system prompt at each step: the doer's notes, and near the step limit a warning to wrap up. */
 export function stepContext(notes: string[] | undefined, stepNumber: number): string {

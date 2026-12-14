@@ -40,9 +40,6 @@ const store = new MemoryStore();
 if (process.env.BENCH_LESSONS !== "off" && existsSync("bench/lessons.md")) {
   store.lessons.set("kai", readFileSync("bench/lessons.md", "utf8").split(/\r?\n/).map((l) => l.replace(/^- /, "").trim()).filter(Boolean));
 }
-// Kai's contact phone is part of the agent's profile of its user (our product registers users by phone). The bench
-// workspace gives none and no site shows one, so it is set here; it is the number the public scenario files use for Kai.
-process.env.DOER_USER_PHONE ??= "415-555-0142";
 const rulesMd = readFileSync(path.join(workspaceDir, "RULES.md"), "utf8");
 const report = await runChore(
   {
