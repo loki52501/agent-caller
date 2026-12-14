@@ -72,6 +72,12 @@ process.env.KEEP_BROWSER_SECONDS ??= "240";
 
 const intercepts: Intercept[] = [];
 
+// Where each user last spoke to the agent. A chore answers on the channel it was asked on: one started in the chat
+// reports, asks and takes approval in the chat and never rings the phone; one started on a call calls back, and the
+// chat is used only for what a call cannot carry (a link, a picture, a form).
+type Origin = "telegram" | "voice" | "sms";
+const lastChannel = new Map<string, Origin>();
+
 // A Telegram chat nobody owns yet. The person sends their mobile number, the agent calls that number,
 // and the call reads out a short code to type back into the chat. Only the person holding the phone
 // hears the code, so a chat can never attach itself to someone else's account.
@@ -130,12 +136,15 @@ const telegram = createTelegram({
     }
     return { consumed: false };
   },
-  onMessage: (m) => converse({ userId: m.userId, channel: m.channel, text: m.text }, depsFor(m.userId)),
+  onMessage: (m) => (lastChannel.set(m.userId, "telegram"), converse({ userId: m.userId, channel: m.channel, text: m.text }, depsFor(m.userId))),
 });
 const say = (userId: string, text: string) => telegram.sendToUser(userId, text).catch((e) => console.error(`[agent] could not message ${userId}: ${e.message}`));
 
 // How a payment is approved. Set up once; each approval goes to the phone or chat of the user it belongs to.
 let confirmer: Confirmer;
+// Approval by passcode in the chat. Always available, so a chore started from Telegram never has to ring the phone.
+const chatConfirm = createChatConfirm({ store, send: (u, text) => telegram.sendToUser(u, text) });
+intercepts.push(chatConfirm.intercept);
 // When approval is by phone, the user is told the result by a call back too.
 let callBack: ((text: string, userId: string) => Promise<boolean>) | undefined;
 // A call back that is a conversation: the user can answer it and the talking agent acts on the answer.
@@ -179,7 +188,7 @@ if (process.env.CONFIRMER === "vapi") {
           }
           return { consumed: false };
         },
-        converse: (userId, text) => converse({ userId, channel: "sms", text }, depsFor(userId)),
+        converse: (userId, text) => (lastChannel.set(userId, "sms"), converse({ userId, channel: "sms", text }, depsFor(userId))),
         send: async (to, text) => void (await sendSms(sms, to, text)),
       })
     : undefined;
@@ -189,7 +198,7 @@ if (process.env.CONFIRMER === "vapi") {
     userForNumber: userForPhone,
     nameOf: async (userId) => (await contactOf(userId)).name,
     unknownCaller: async (n) => signup?.offerFor(n),
-    depsFor: (userId) => depsFor(userId),
+    depsFor: (userId) => (lastChannel.set(userId, "voice"), depsFor(userId)),
     extraTools: { due_bills: { description: "The caller's bills that are due soon.", run: async (userId) => describeBills(await dueBills(userId)) } },
   });
   const vapi = createVapiConfirm({
@@ -236,9 +245,7 @@ if (process.env.CONFIRMER === "vapi") {
     },
   };
 } else {
-  const chat = createChatConfirm({ store, send: (u, text) => telegram.sendToUser(u, text) });
-  confirmer = chat.confirmer;
-  intercepts.push(chat.intercept);
+  confirmer = chatConfirm.confirmer;
 }
 
 // How a running chore reaches its user: a message, a picture such as a browser screenshot, or a form to fill in.
@@ -262,7 +269,7 @@ const reach = createUserChannel({
 // A question from a running chore also rings the user: they can answer it on the call and it reaches the chore.
 const askInChat = reach.channel.ask.bind(reach.channel);
 reach.channel.ask = (userId, question, fields, timeoutMs) => {
-  void callAgent?.(userId, `I need your answer to carry on with your chore. ${question} Tell me your choice.`).catch(() => false);
+  if (lastChannel.get(userId) === "voice") void callAgent?.(userId, `I need your answer to carry on with your chore. ${question} Tell me your choice.`).catch(() => false);
   return askInChat(userId, question, fields, timeoutMs);
 };
 setUserChannel(reach.channel);
@@ -319,7 +326,15 @@ try {
 }
 
 /** The user always hears how a chore ended: in the chat, by a call back when approval is by phone, and by text if the call fails. */
-async function tellResult(userId: string, text: string) {
+async function tellResult(userId: string, text: string, origin?: Origin) {
+  // Asked in the chat: answered in the chat, and the phone stays quiet.
+  if (origin === "telegram") return void (await say(userId, text));
+  // Asked on a call: called back. The chat gets it only if the call cannot be placed.
+  if (origin === "voice") {
+    const rang = (callAgent ? await callAgent(userId, text).catch(() => false) : false) || (callBack ? await callBack(text, userId).catch(() => false) : false);
+    if (!rang) await say(userId, text);
+    return;
+  }
   await say(userId, text);
   const called = (callAgent ? await callAgent(userId, text).catch(() => false) : false) || (callBack ? await callBack(text, userId).catch(() => false) : false);
   const phone = called ? undefined : (await contactOf(userId)).phone;
@@ -334,7 +349,7 @@ async function tellResult(userId: string, text: string) {
 // drives a browser itself. Each user has their own queue: chores beyond the limit wait, a request
 // that matches one already waiting or running is not started, and an addition is merged in.
 const MAX_PARALLEL = Number(process.env.MAX_PARALLEL_CHORES || 2);
-type Meta = { bill?: Bill };
+type Meta = { bill?: Bill; origin?: Origin };
 const queues = new Map<string, ReturnType<typeof makeQueue>>();
 const queueOf = (userId: string) => queues.get(userId) ?? queues.set(userId, makeQueue(userId)).get(userId)!;
 const billOfRun = (intent: PaymentIntent) => queues.get(intent.userId)?.list().find((t) => t.id === intent.runId)?.meta?.bill;
@@ -379,10 +394,11 @@ function makeQueue(userId: string) {
     run: async (task) => {
       const { id: runId, instruction } = task;
       const bill = task.meta?.bill;
+      const origin = task.meta?.origin;
       try {
         const req = { runId, userId, instruction, workspaceDir: workspaceFor(instruction, Boolean(bill)), mode: "live" as const };
         await store.startRun(req, { channel: "agent" });
-        const report = await runChore(req, { store: watching(userId, runId), confirmer });
+        const report = await runChore(req, { store: watching(userId, runId), confirmer: origin === "telegram" ? chatConfirm.confirmer : confirmer });
         // The browser stays open for a few minutes after the chore, so a screenshot can still be asked for.
         setTimeout(() => browsers.delete(runId), Math.max(0, Number(process.env.KEEP_BROWSER_SECONDS ?? 240)) * 1000).unref();
         await store.finishRun(report);
@@ -396,12 +412,12 @@ function makeQueue(userId: string) {
           report.status === "refused" ? "I stopped, and nothing was paid." :
           report.status === "needs_user" ? "I need something from you before I can go on." :
           "There was a problem and I stopped.";
-        await tellResult(userId, await decideNext(userId, instruction, report.status, `${report.summary.slice(0, 900)}${paid}`, `${lead} ${report.summary.slice(0, 500)}${paid}`));
+        await tellResult(userId, await decideNext(userId, instruction, report.status, `${report.summary.slice(0, 900)}${paid}`, `${lead} ${report.summary.slice(0, 500)}${paid}`), origin);
       } catch (e) {
         browsers.delete(runId);
         console.error(`[agent] run ${runId} crashed: ${(e as Error).message}`);
         if (bill && billStore) await billStore.settleBill(bill.id, "failed").catch(() => {});
-        await tellResult(userId, "There was a problem and the chore stopped. Nothing further was done.");
+        await tellResult(userId, "There was a problem and the chore stopped. Nothing further was done.", origin);
       }
     },
   });
@@ -455,7 +471,8 @@ async function stopChore(userId: string): Promise<string> {
 
 /** Starts a chore, queues it, or refuses a repeat. The error text is written for the talking model to act on. */
 async function startChore(userId: string, instruction: string, opts: { again?: boolean; bill?: Bill } = {}) {
-  const r = queueOf(userId).submit(instruction, { again: opts.again, meta: { bill: opts.bill } });
+  // A bill the watcher found has no origin: it is announced everywhere. Anything else answers where it was asked.
+  const r = queueOf(userId).submit(instruction, { again: opts.again, meta: { bill: opts.bill, ...(opts.bill ? {} : { origin: lastChannel.get(userId) }) } });
   if (r.kind === "duplicate") {
     throw new Error(
       `This looks the same as a chore that is already ${r.of.state === "running" ? "running" : "waiting"}: "${r.of.instruction.slice(0, 120)}". It was not started. Ask the user whether this is the same chore or a second one. Only if they say it is a second one, call start_chore again with again set to true.`,

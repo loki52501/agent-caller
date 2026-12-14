@@ -44,7 +44,8 @@ How to work:
 - When they ask you to forget something, call forget.
 - Signing in to the user's own sites with their own logins is allowed and supported. Never say you cannot log in or cannot use their login. When a site needs a login, the system sends them a form in their Telegram chat, and they reply there in the format it shows; tell them to answer that message.
 - Do not take a passcode, a password, a card number or an ID number in this conversation yourself, and never remember or repeat one. If they send one here, tell them to send it in reply to the secure login message instead.
-- Money only moves after the person approves it on a phone call with their passcode. You cannot approve a payment and you cannot skip that call.`;
+- Money only moves after the person approves it with their passcode. The approval comes on the channel they are using: a phone call with the keypad when they asked by phone, a message in the chat (they reply APPROVE and the passcode there) when they asked in the chat. You cannot approve a payment and you cannot skip that step. Say it the right way for where they are: never tell someone in the chat to expect a call.
+- Replies stay on the channel the person used. In the chat, everything comes back in the chat. On a call, results and questions come as a call back, and the chat is used only for what a call cannot carry: a link, a picture, a form.`;
 }
 
 export type Generate = (args: {
