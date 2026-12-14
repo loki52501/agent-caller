@@ -122,8 +122,8 @@ export function buildTools(userId: string, deps: ConverseDeps) {
       execute: async ({ site }: { site: string }) => ({ result: deps.linkSite ? await deps.linkSite(site) : "Linking a site is not available here." }),
     }),
     link_payment: tool({
-      description: "Let the user save a way to pay. method form (the default): send a card form in their Telegram chat; they reply there and the card is saved in their private vault. method link: send the link to Notte's payment page (Stripe Link), where they add the card themselves. Use form unless they ask for the link or the payment page. Use when they ask to add, register, link or save a card or a way to pay.",
-      inputSchema: z.object({ method: z.enum(["form", "link"]).default("form") }),
+      description: "Let the user save a way to pay. method link (the default): send the link to Notte's payment page (Link), where they add their card themselves; the agent never sees it. method form: send a card form in their Telegram chat instead, saved in their private vault. Use link unless they ask to type the card in the chat. Use when they ask to add, register, link or save a card or a way to pay.",
+      inputSchema: z.object({ method: z.enum(["link", "form"]).default("link") }),
       execute: async ({ method }: { method: "form" | "link" }) => ({ result: deps.linkPayment ? await deps.linkPayment(method) : "Saving a card is not available here." }),
     }),
     past_chores: tool({

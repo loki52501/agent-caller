@@ -88,10 +88,16 @@ export async function fillCard(
     return fail("Refused: no approved payment for this page. Fill the non-card fields, call propose_payment, and only after it is approved call fill_card.");
   // The user's own card, saved in their own vault: Notte types it in from placeholders. Seen live on Notte's test
   // checkout: number, expiry and security code are swapped in; the name is not, so it is filled from the vault here.
-  const holder = await ctx.userVault?.cardHolder().catch(() => undefined);
-  if (holder) return fillFromVault(ctx, fields, holder);
-  if (ctx.req.userId !== sharedWalletUser())
-    return fail("This user has no saved card. Call hand_off_card so they type their own card, and tell them they can save one by asking to add a card.");
+  // First choice: the card the user added on Notte's payment page (their Link wallet). Then a card saved in their vault.
+  const owner = ctx.req.userId === sharedWalletUser();
+  const wallet = owner && !deps.api ? await walletStatus().then((w) => w.status, () => "unknown") : owner ? "connected" : "none";
+  if (wallet !== "connected") {
+    const holder = await ctx.userVault?.cardHolder().catch(() => undefined);
+    if (holder) return fillFromVault(ctx, fields, holder);
+    return fail(owner
+      ? "No card is linked yet: the payment wallet is not connected and no card is saved. Call hand_off_card so the user types their card now, and tell them they can link one for next time by asking for the payment link."
+      : "This user has no saved card. Call hand_off_card so they type their own card, and tell them they can save one by asking to add a card.");
+  }
   if (!ctx.intent || !ctx.approval || ctx.decision?.state !== "approved")
     return fail("Refused: no approved payment for this page. Fill the non-card fields, call propose_payment, and only after it is approved call fill_card.");
   const keys = (Object.keys(fields) as (keyof CardFields)[]).filter((k) => fields[k]);

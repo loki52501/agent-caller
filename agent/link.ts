@@ -159,8 +159,9 @@ export function createLinks(deps: LinkDeps) {
   }
 
   /** method "form": a card form in the chat, saved to the user's vault. method "link": Notte's wallet page (Stripe Link). */
-  async function linkPayment(userId: string, method: "form" | "link" = "form"): Promise<string> {
-    if (method === "form") return linkCard(userId);
+  async function linkPayment(userId: string, method: "form" | "link" = "link"): Promise<string> {
+    // The wallet page is one per agent account. Anyone else gets the form, which saves a card in their own vault.
+    if (method === "form" || userId !== deps.walletOwner()) return linkCard(userId);
     if (userId !== deps.walletOwner())
       return "No card is stored for this user: the agent's card wallet is one per agent account and belongs to another user. Tell them that when a payment needs a card, they get a private live link at that moment and type the card themselves. Nothing was sent.";
     const have = await deps.wallet.status().catch(() => undefined);
