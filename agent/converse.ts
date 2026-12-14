@@ -168,7 +168,7 @@ export function makeConverse(generate: Generate = realGenerate): Converse {
     let reply: string;
     try {
       const out = await generate({
-        system: systemPrompt(items, new Date(), activity),
+        system: systemPrompt(items, new Date(), activity) + (msg.channel === "telegram" ? "\n\nThis message came in the Telegram chat. Anything you start now reports, asks and takes its payment approval in this chat (the user replies APPROVE and their passcode to the approval message). There will be no phone call: never say there will be one." : msg.channel === "voice" ? "\n\nThis message came on a phone call. A payment is approved on a call back with the keypad." : ""),
         messages: [...turns.map((t) => ({ role: t.role === "user" ? ("user" as const) : ("assistant" as const), content: t.text })), { role: "user", content: msg.text }],
         tools: buildTools(msg.userId, deps),
       });

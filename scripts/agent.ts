@@ -348,7 +348,8 @@ async function tellResult(userId: string, text: string, origin?: Origin) {
 // own doer and gatekeeper, its own trace. The talking model starts them and asks about them; it never
 // drives a browser itself. Each user has their own queue: chores beyond the limit wait, a request
 // that matches one already waiting or running is not started, and an addition is merged in.
-const MAX_PARALLEL = Number(process.env.MAX_PARALLEL_CHORES || 2);
+// One chore at a time per user: two at once competed for the same approval and cancelled each other's.
+const MAX_PARALLEL = Number(process.env.MAX_PARALLEL_CHORES || 1);
 type Meta = { bill?: Bill; origin?: Origin };
 const queues = new Map<string, ReturnType<typeof makeQueue>>();
 const queueOf = (userId: string) => queues.get(userId) ?? queues.set(userId, makeQueue(userId)).get(userId)!;
@@ -359,7 +360,7 @@ const billOfRun = (intent: PaymentIntent) => queues.get(intent.userId)?.list().f
 // user for the one thing that is missing. Two automatic tries per user in ten minutes, so it cannot spin.
 const autoTries = new Map<string, { n: number; at: number }>();
 const MAX_AUTO_TRIES = Number(process.env.MAX_AUTO_TRIES || 1);
-async function decideNext(userId: string, instruction: string, status: string, result: string, fallback: string): Promise<string> {
+async function decideNext(userId: string, instruction: string, status: string, result: string, fallback: string, origin?: Origin): Promise<string> {
   if (process.env.ORCHESTRATE === "off") return fallback;
   const t = autoTries.get(userId);
   const used = t && Date.now() - t.at < 10 * 60_000 ? t.n : 0;
@@ -374,6 +375,7 @@ async function decideNext(userId: string, instruction: string, status: string, r
     left > 0
       ? `Decide the next step yourself. If the report shows a way forward that needs nothing from the user (another site, a direct airline or seller page it named, a clearer instruction), call start_chore now with again true and a better instruction that includes what was learned, then tell the user in one sentence what you are trying next. You have ${left} automatic ${left === 1 ? "try" : "tries"} left. If only the user can supply what is missing (a login, a choice, their details, an approval), ask them for exactly that. If you cannot tell which way forward is right, give them two or three numbered options and say which you would pick.`
       : "No automatic tries are left. Tell the user plainly what was done and what is still missing, then give them two or three numbered options for what to do next and say which you would pick.",
+    origin === "telegram" ? "The user is in the Telegram chat. Everything for this chore happens there, with no phone call: a payment is approved by replying APPROVE and the passcode to the approval message in the chat. Never tell them to expect a call." : origin === "voice" ? "The user asked by phone. A payment is approved on a call with the keypad." : "",
     "Reply with the message for the user only.",
   ].join("\n");
   try {
@@ -412,7 +414,7 @@ function makeQueue(userId: string) {
           report.status === "refused" ? "I stopped, and nothing was paid." :
           report.status === "needs_user" ? "I need something from you before I can go on." :
           "There was a problem and I stopped.";
-        await tellResult(userId, await decideNext(userId, instruction, report.status, `${report.summary.slice(0, 900)}${paid}`, `${lead} ${report.summary.slice(0, 500)}${paid}`), origin);
+        await tellResult(userId, await decideNext(userId, instruction, report.status, `${report.summary.slice(0, 900)}${paid}`, `${lead} ${report.summary.slice(0, 500)}${paid}`, origin), origin);
       } catch (e) {
         browsers.delete(runId);
         console.error(`[agent] run ${runId} crashed: ${(e as Error).message}`);

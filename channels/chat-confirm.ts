@@ -26,7 +26,7 @@ export function createChatConfirm(opts: { store: Store; send: (userId: string, t
         pending.set(intent.userId, { intent, settle, timer });
         // Built from the intent's fields by code, so a web page cannot change what the user is asked.
         void opts
-          .send(intent.userId, `I am about to pay ${usd(intent.amountCents)} to ${intent.payee}.\nReply APPROVE and your passcode to allow it, or NO to cancel. I will delete your reply.`)
+          .send(intent.userId, `Approval needed: I am about to pay ${usd(intent.amountCents)} to ${intent.payee}.\nReply here with APPROVE followed by your passcode, for example: APPROVE 1234. Reply NO to cancel. There is no phone call for this one. I will delete your reply.`)
           .catch(() => settle({ ok: false, why: "no_answer" }));
       });
     },
@@ -50,6 +50,9 @@ export function createChatConfirm(opts: { store: Store; send: (userId: string, t
       }
       return { consumed: true, reply: "That passcode is not right. Try again, or reply NO to cancel." };
     }
+    // "Yes", "I agree" or "go ahead" is not an approval: only the passcode is. Say exactly what to send.
+    if (p && /^\s*(yes|yep|yeah|ok(ay)?|sure|i agree|agree|agreed|go ?ahead|do it|confirm|approved?|pay( it)?|proceed)\s*[.!]*\s*$/i.test(m.text))
+      return { consumed: true, reply: `To approve ${usd(p.intent.amountCents)} to ${p.intent.payee}, reply APPROVE followed by your passcode, for example: APPROVE 1234. Reply NO to cancel.` };
     if (p && /^\s*(NO|CANCEL|STOP)\s*$/i.test(m.text)) {
       p.settle({ ok: false, why: "declined" });
       return { consumed: true, reply: "Cancelled. Nothing was paid." };
