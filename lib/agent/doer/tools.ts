@@ -426,6 +426,8 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         const d = await gate(intent);
         ctx.decision = d;
         ctx.approval = d.approval;
+        if (d.state === "refused_page" && d.reasons.some((r) => /payee .* is not on the page/i.test(r)))
+          return { state: d.state, reasons: [...d.reasons, "If the form names no payee but you typed a wallet address, account or IBAN into it, propose again once with payee set to exactly that address or number as typed in the form."] };
         return { state: d.state, reasons: d.reasons };
       }),
     }),
