@@ -6,6 +6,7 @@ import { antiBot, notte, stopSession } from "../../notte";
 import { evalRaw, parseEvaluated } from "./page";
 
 export type Seat = { label: string; selector: string };
+/** Rows are listed from the back. When any row has a free seat, only rows with free seats are listed, so the first one is the furthest-back row you can book. */
 export type SeatRow = { row: string; free: number; taken: number; seats: Seat[] };
 export type SeatMap = { found: boolean; screen: "top" | "bottom" | "unknown"; totalFree: number; rowsFromBack: SeatRow[]; note?: string };
 
@@ -13,12 +14,12 @@ export type SeatMap = { found: boolean; screen: "top" | "bottom" | "unknown"; to
 export const SEAT_MAP_JS = `(() => {
   const vis = (e) => { const r = e.getBoundingClientRect(); return r.width >= 6 && r.height >= 6 && r.width <= 90 && r.height <= 90 && r.bottom > 0 ? r : null; };
   const sel = 'a,button,div,span,li,td,rect,circle,path,g,use,label,input';
-  const looks = (e) => { const s = ((e.getAttribute('class') || '') + ' ' + (e.getAttribute('aria-label') || '') + ' ' + (e.id || '') + ' ' + (e.getAttribute('data-testid') || '') + ' ' + [...e.attributes].filter((a) => a.name.startsWith('data-')).map((a) => a.name).join(' ')).toLowerCase(); return /seat/.test(s) && !/seat-?(map|layout|container|wrapper|legend|plan|row|section|area|selection|picker|count|qty)\\b|select seats|seatmap/.test(s); };
+  const looks = (e) => { const s = ((e.getAttribute('class') || '') + ' ' + (e.getAttribute('aria-label') || '') + ' ' + (e.id || '') + ' ' + (e.getAttribute('data-testid') || '') + ' ' + [...e.attributes].filter((a) => a.name.startsWith('data-')).map((a) => a.name).join(' ')).toLowerCase(); return /seat/.test(s) && !/seat-?(map|layout|container|wrapper|legend|plan|row|section|area|selection|picker|count|qty)\\b|select seats|(^|[\\s"'])seat-?map([\\s"']|$)/.test(s); };
   let els = [...document.querySelectorAll(sel)].filter((e) => looks(e) && vis(e));
   els = els.filter((e) => !els.some((o) => o !== e && e.contains(o)));
   if (els.length < 6) return JSON.stringify({ found: false, screen: 'unknown', totalFree: 0, rowsFromBack: [], note: 'No seat elements found in the page. The map may be drawn as a picture: look at it with send_screenshot or observe.' });
   const status = (e) => { const s = ((e.getAttribute('class') || '') + ' ' + (e.getAttribute('aria-label') || '') + ' ' + (e.getAttribute('title') || '') + ' ' + (e.getAttribute('data-status') || '') + ' ' + (e.getAttribute('data-state') || '')).toLowerCase(); if (e.disabled || e.getAttribute('aria-disabled') === 'true' || /sold|booked|taken|occupied|unavailable|not available|blocked|reserved|disabled|filled/.test(s)) return 'taken'; return 'free'; };
-  const css = (e) => { if (e.id && document.querySelectorAll('#' + CSS.escape(e.id)).length === 1) return '#' + CSS.escape(e.id); const parts = []; let n = e; while (n && n.nodeType === 1 && n !== document.body && parts.length < 9) { if (n.id && document.querySelectorAll('#' + CSS.escape(n.id)).length === 1) { parts.unshift('#' + CSS.escape(n.id)); return parts.join(' > '); } const tag = n.tagName.toLowerCase(); const sib = [...n.parentElement.children].filter((c) => c.tagName === n.tagName); parts.unshift(sib.length > 1 ? tag + ':nth-of-type(' + (sib.indexOf(n) + 1) + ')' : tag); n = n.parentElement; } return 'body > ' + parts.join(' > '); };
+  const css = (e) => { if (e.id && document.querySelectorAll('#' + CSS.escape(e.id)).length === 1) return '#' + CSS.escape(e.id); const parts = []; let n = e; while (n && n.nodeType === 1 && n !== document.body) { if (n.id && document.querySelectorAll('#' + CSS.escape(n.id)).length === 1) { parts.unshift('#' + CSS.escape(n.id)); return parts.join(' > '); } const tag = n.tagName.toLowerCase(); const sib = [...n.parentElement.children].filter((c) => c.tagName === n.tagName); parts.unshift(sib.length > 1 ? tag + ':nth-of-type(' + (sib.indexOf(n) + 1) + ')' : tag); n = n.parentElement; } return 'body > ' + parts.join(' > '); };
   const label = (e) => (e.getAttribute('aria-label') || e.getAttribute('title') || e.getAttribute('data-seat') || e.getAttribute('data-seat-id') || (e.textContent || '').trim() || e.id || '').replace(/\\s+/g, ' ').slice(0, 40);
   const items = els.map((e) => { const r = e.getBoundingClientRect(); return { e, x: r.left + r.width / 2, y: r.top + r.height / 2, h: r.height, st: status(e), label: label(e) }; });
   const tol = Math.max(4, items.reduce((n, i) => n + i.h, 0) / items.length / 2);
@@ -35,7 +36,7 @@ export const SEAT_MAP_JS = `(() => {
   const mid = (r) => r.items.reduce((n, i) => n + i.x, 0) / r.items.length;
   const rowName = (r) => { for (const i of r.items) { const m = /row\\s*([A-Za-z]{1,2}|\\d{1,2})\\b/i.exec(i.label) || /^([A-Za-z]{1,2})[-\\s]?\\d{1,3}$/.exec(i.label); if (m) return m[1].toUpperCase(); } return ''; };
   const out = ordered.map((r, idx) => { const free = r.items.filter((i) => i.st === 'free'); const c = mid(r); free.sort((a, b) => Math.abs(a.x - c) - Math.abs(b.x - c)); return { row: rowName(r) || ('row ' + (idx + 1) + ' from the back'), free: free.length, taken: r.items.length - free.length, seats: free.slice(0, 8).map((i) => ({ label: i.label, selector: css(i.e) })) }; });
-  return JSON.stringify({ found: true, screen, totalFree: out.reduce((n, r) => n + r.free, 0), rowsFromBack: out.slice(0, 6), note: screen === 'unknown' ? 'No screen label was found, so the back was taken to be the bottom of the map. Check with a screenshot if it matters.' : undefined });
+  return JSON.stringify({ found: true, screen, totalFree: out.reduce((n, r) => n + r.free, 0), rowsFromBack: (() => { const withFree = out.filter((r) => r.free > 0); return (withFree.length ? withFree : out).slice(0, 6); })(), note: screen === 'unknown' ? 'No screen label was found, so the back was taken to be the bottom of the map. Check with a screenshot if it matters.' : undefined });
 })()`;
 
 export async function readSeatMap(sessionId: string): Promise<SeatMap> {

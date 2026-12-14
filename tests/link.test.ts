@@ -148,3 +148,13 @@ describe("the card form", () => {
     expect(s.sent[0]).toContain("https://link.example/w");
   });
 });
+
+describe("ordinary messages that mention a card", () => {
+  it("are left for the agent to read", async () => {
+    const links = createLinks({
+      send: async () => true, saveLogin: async () => {}, saveCard: async () => {}, deleteMessage: async () => { throw new Error("must not delete"); },
+      wallet: { status: async () => ({ status: "not_connected" }), connect: async () => ({ status: "x" }) }, walletOwner: () => "demo", remember: async () => {},
+    });
+    for (const text of ["Card form please", "card was declined, try again", "CARD", "add my card"]) expect(await links.intercept({ userId: "u1", text, ref: 1 })).toEqual({ consumed: false });
+  });
+});

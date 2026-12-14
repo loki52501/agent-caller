@@ -21,7 +21,11 @@ const SECRET_FIELD = /pass(word|code)?|pin\b|cvv|cvc|card.?number|ssn|social.?se
 
 /** The message a user sees for a form, and how to read their reply. One field may be answered with a bare line. */
 export function formMessage(question: string, fields: FormField[]): string {
-  if (fields.length <= 1) return `${question}\nReply with your answer.`;
+  // One field: its label carries the detail (for a choice, the numbered options), so it is shown too.
+  if (fields.length <= 1) {
+    const label = fields[0]?.label?.trim() ?? "";
+    return `${question}${label && !question.includes(label) ? `\n${label}` : ""}\nReply with your answer.`;
+  }
   return `${question}\nReply in one message, one line each:\n${fields.map((f) => `${f.key}: (${f.label})`).join("\n")}\nOr reply CANCEL to stop.`;
 }
 
@@ -59,7 +63,8 @@ export function createUserChannel(opts: {
       return { sent: false, via: "none" };
     },
     ask(userId, question, fields, timeoutMs = 5 * 60_000) {
-      const bad = fields.find((f) => SECRET_FIELD.test(f.key) || SECRET_FIELD.test(f.label));
+      // A choice between options is not a secret, even when an option mentions a card or a pass.
+      const bad = fields.find((f) => f.key !== "choice" && (SECRET_FIELD.test(f.key) || SECRET_FIELD.test(f.label)));
       if (bad) return Promise.resolve({ answered: false, why: "cancelled" } as AskResult);
       return new Promise<AskResult>((resolve) => {
         pending.get(userId)?.settle({ answered: false, why: "cancelled" });

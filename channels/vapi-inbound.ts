@@ -6,7 +6,7 @@
 // any payment still triggers the approval call back to the registered phone, with the passcode.
 import { randomBytes } from "node:crypto";
 import { buildTools, systemPrompt } from "../agent/converse";
-import { modelFor, voiceProvider } from "../agent/model-settings";
+import { voiceModel, voiceProvider } from "../agent/model-settings";
 import type { ConverseDeps } from "../contracts/types";
 
 export type VapiInboundOptions = {
@@ -86,7 +86,7 @@ export function createVapiInbound(opts: VapiInboundOptions) {
       serverMessages: ["end-of-call-report"],
       model: {
         provider: voiceProvider(),
-        model: modelFor("voice"),
+        model: voiceModel(),
         temperature: 0.2,
         messages: [
           {

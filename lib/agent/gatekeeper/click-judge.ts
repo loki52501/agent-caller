@@ -20,8 +20,8 @@ const CARD_FIELD = /card.?(number|no)|cc-?num|cvv|cvc|security.?code|expir/i;
 const MONEY_LABEL = /\bpay|purchas|\bbuy|place (your )?order|transfer|\bwire|withdraw|deposit|charge|refund|donat/i;
 
 /** Code's own line: these never go to the model. */
-export const judgeable = (label: string, page: { form?: string; text: string }): boolean =>
-  !MONEY_LABEL.test(label) && !CARD_FIELD.test(page.form ?? "") && !/card number|cvv|cvc/i.test(page.text.slice(0, 20000));
+export const judgeable = (label: string, page: { form?: string; text: string; cardFields?: boolean }): boolean =>
+  !page.cardFields && !MONEY_LABEL.test(label) && !CARD_FIELD.test(page.form ?? "") && !/card number|cvv|cvc/i.test(page.text.slice(0, 20000));
 
 export const modelClickJudge: ClickJudge = async ({ label, url, pageText, instruction }) => {
   try {

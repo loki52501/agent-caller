@@ -113,7 +113,11 @@ export function createLinks(deps: LinkDeps) {
 
   /** Runs before any model: takes the CARD reply, or deletes a card number sent with no form open. */
   async function cardIntercept(m: { userId: string; text: string; ref?: unknown }): Promise<{ consumed: boolean; reply?: string }> {
-    const isCard = /^\s*CARD(\s|$)/i.test(m.text) || (CARD_LIKE.test(m.text) && /\b(cvc|cvv|expir|card)/i.test(m.text));
+    // A reply to an open form, a message laid out like the form, or a stray card number. "Card form please" is none of these.
+    const formOpen = openCards.has(m.userId);
+    const laidOut = /^\s*CARD\s+\S+\s*$/im.test(m.text.split(/\r?\n/)[0] ?? "") && /(^|\n)\s*(card ?)?(number|no\.?)\s*[:=]/i.test(m.text);
+    const stray = CARD_LIKE.test(m.text) && /\b(cvc|cvv|expir|card)/i.test(m.text);
+    const isCard = stray || laidOut || (formOpen && /^\s*CARD(\s|$)/i.test(m.text));
     if (!isCard) return { consumed: false };
     if (m.ref) await deps.deleteMessage?.(m.ref).catch(() => {});
     const p = openCards.get(m.userId);

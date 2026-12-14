@@ -19,7 +19,7 @@ import { postToKai } from "./chat";
 import { needsCredentials, signIn } from "./login";
 import { fillCard, type PaymentState } from "./card";
 import { personaInbox, type UserVault } from "../../notte-identity";
-import { evalRaw, labelFor, parseEvaluated, readPage, refreshElements, target, type Element } from "./page";
+import { evalRaw, labelFor, parseEvaluated, payeeShown, readPage, refreshElements, target, type Element } from "./page";
 import { findPages } from "./find-pages";
 import { askUser, sendScreenshot } from "./user-tools";
 import { splitCosts, type SplitInput } from "./split";
@@ -187,19 +187,6 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
   const STALE = { success: false, message: "The page may have changed since your last observe, so element ids like B1 or L2 can no longer be trusted. Call observe, then use the fresh ids (or a CSS selector from formFields)." };
   const staleId = (ref: string) => !ctx.fresh && /^[A-Z]{1,2}\d+$/.test(ref);
 
-  /** The text of the clicked control's own card or row (a plan card, a table row), so a price next to a bare "Subscribe" can be read. Empty when it cannot be pinned to one element. */
-  async function cardTextOf(ref: string, label: string): Promise<string> {
-    const pick = /^[A-Z]{1,2}\d+$/.test(ref)
-      ? `(() => { const t = ${JSON.stringify(label.replace(/\s+/g, " ").trim().toLowerCase())}; const m = [...document.querySelectorAll('a,button,[role=button],input[type=submit]')].filter((e) => ((e.innerText || e.value || e.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase()) === t); return m.length === 1 ? m[0] : null; })()`
-      : `document.querySelector(${JSON.stringify(ref)})`;
-    const code = `(() => { const e = ${pick}; if (!e) return JSON.stringify(''); const c = e.closest('article, li, tr, form, [class*="card" i], [class*="plan" i], [class*="tier" i], [class*="product" i], section') || e.parentElement || e; return JSON.stringify((c.innerText || '').replace(/\\s+/g, ' ').slice(0, 700)); })()`;
-    try {
-      return parseEvaluated<string>(await evalRaw(ctx.sessionId, code)) ?? "";
-    } catch {
-      return "";
-    }
-  }
-
   /** Links on the page with exactly this label, with a little of the row they sit in. Empty when it is a button. */
   async function linksLabelled(label: string): Promise<Array<{ href: string; near: string }>> {
     const code = `(() => { const t = ${JSON.stringify(label.replace(/\s+/g, " ").trim().toLowerCase())}; const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim(); const out = [...document.querySelectorAll('a[href]')].filter((a) => /^https?:/.test(a.href) && !a.href.startsWith(location.href.split('#')[0] + '#') && [a.innerText, a.getAttribute('aria-label')].some((x) => norm(x).toLowerCase() === t)).slice(0, 4).map((a) => ({ href: a.href, near: norm((a.closest('li, tr, article, [role=listitem], section') || a.parentElement || a).innerText).slice(0, 90) })); return JSON.stringify(out); })()`;
@@ -231,6 +218,11 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
   async function guardClick(ref: string): Promise<{ blocked: { blocked: true; message: string } } | { sensitive: boolean }> {
     const label = await labelFor(ctx.sessionId, ctx.elements, ref, ctx.mask);
     if (label === undefined) return { blocked: { blocked: true, message: `No element matches "${ref}". Use an id or selector exactly as listed by observe.` } };
+    return guardLabel(label);
+  }
+
+  /** The same check for anything that activates a control: a click, a key press, a click on a point. */
+  async function guardLabel(label: string): Promise<{ blocked: { blocked: true; message: string } } | { sensitive: boolean }> {
     if (!isCommitLabel(label, ctx.req.mode !== "bench")) return { sensitive: false };
     if (ctx.req.mode !== "bench" && !ctx.intent && ctx.oneTap) {
       const page = await read();
@@ -240,11 +232,13 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         return { sensitive: true };
       }
     }
-    const r = await checkCommit({ runId: ctx.req.runId, store: ctx.store, intent: ctx.intent, approval: ctx.approval, formAtProposal: ctx.formAtProposal }, read, ctx.req.mode === "bench" ? label : undefined, label, ctx.req.mode !== "bench" && ctx.intent ? await cardTextOf(ref, label) : undefined);
+    const r = await checkCommit({ runId: ctx.req.runId, store: ctx.store, intent: ctx.intent, approval: ctx.approval, formAtProposal: ctx.formAtProposal }, read, ctx.req.mode === "bench" ? label : undefined, label);
     if (r.ok) return { sensitive: true };
     // Live: a separate model judges a click the word list flagged. It may only pass a step-forward click; money
     // labels and pages with card fields never reach it (judgeable), and its answer is recorded as a reasoning step.
-    if (ctx.req.mode !== "bench" && ctx.judgeClick) {
+    // Only before any payment is proposed. Once one is, the approval check above is the only way through: a click
+    // that does not match the approved payee and amount stays blocked, whatever a model thinks of it.
+    if (ctx.req.mode !== "bench" && !ctx.intent && ctx.judgeClick) {
       const page = await read();
       if (judgeable(label, page)) {
         const v = await ctx.judgeClick({ label, url: page.url, pageText: page.text, instruction: ctx.req.instruction });
@@ -593,7 +587,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         const confirmationOnPage = page.text.includes(confirmation.trim());
         // A $0 change (free rebooking) rarely prints "0.00"; "no charge" or "free" on the confirmation counts.
         const amountOnPage = text.includes((intent.amountCents / 100).toFixed(2)) || (intent.amountCents === 0 && /no charge|\bfree\b|no extra cost/i.test(text));
-        const payeeOnPage = page.text.toLowerCase().includes(intent.payee.trim().toLowerCase());
+        const payeeOnPage = payeeShown(page, intent.payee);
         const verified = confirmationOnPage && amountOnPage;
         await ctx.store.recordStep({
           runId: ctx.req.runId, kind: "verify", persona: "doer", tool: "record_receipt", verified,
@@ -650,7 +644,6 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
     if (e.appears && !got.names.some((x) => x.includes(e.appears!.toLowerCase())) && !got.text.includes(e.appears.toLowerCase())) return { ok: false, why: `"${e.appears}" did not appear` };
     return { ok: true };
   }
-  const moneyOnPage = async () => !movesNoMoney("", await read());
   async function scrollPage(direction: "down" | "up", amount: "screen" | "max" | number, target?: string): Promise<Outcome> {
     const sign = direction === "down" ? 1 : -1;
     const r = await js<{ y: number; max: number; found: boolean }>(`(() => { const t = ${target ? `document.querySelector(${JSON.stringify(target)})` : "null"}; const el = t || document.scrollingElement || document.documentElement; const page = !t; const h = page ? window.innerHeight : el.clientHeight; const by = ${amount === "screen" ? "Math.round(h * 0.85)" : amount === "max" ? "10000000" : String(amount)} * ${sign}; if (page) window.scrollBy(0, by); else el.scrollTop += by; return JSON.stringify({ y: Math.round(page ? window.scrollY : el.scrollTop), max: Math.max(0, Math.round((page ? document.documentElement.scrollHeight : el.scrollHeight) - h)), found: ${target ? "!!t" : "true"} }); })()`);
@@ -659,19 +652,47 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
     if (!r.found) return { success: false, message: `No element matches "${target}".` };
     return { success: true, position: r.y, of: r.max, atEnd: r.y >= r.max - 2, atTop: r.y <= 0, message: "Scrolled. Call observe to read what is showing now." };
   }
+  const hasCardFields = (page: { form?: string; text: string; cardFields?: boolean }) => !judgeable("x", page);
   async function pressKey(key: string): Promise<Outcome> {
-    if (/^(enter|return|numpadenter)$/i.test(key.trim()) && (ctx.req.mode === "bench" || (await moneyOnPage())))
-      return { success: false, message: "Enter is not allowed on a page that shows money or an amount: it could submit a payment unseen. Click the page's own button instead, so the gate can check it." };
+    const k = key.trim();
+    const enter = /(^|\+)(enter|return|numpadenter)$/i.test(k);
+    const space = /^( |space|spacebar)$/i.test(key) || /(^|\+)space$/i.test(k);
+    let sensitive = false;
+    if (enter || space) {
+      if (ctx.req.mode === "bench") return { success: false, message: "Enter and Space are not available here. Click the page's own button." };
+      // What would this key activate? The focused control, or (for Enter in a field) the form's submit button.
+      const hit = await js<{ kind: "none" | "control" | "form" | "text"; label: string }>(`(() => { const a = document.activeElement; const norm = (e) => e ? (e.innerText || e.value || e.getAttribute('aria-label') || e.getAttribute('title') || ((e.labels && e.labels[0]) || {}).innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 160) : ''; if (!a || a === document.body || a === document.documentElement) return JSON.stringify({ kind: 'none', label: '' }); if (a.tagName === 'IFRAME' || a.tagName === 'EMBED' || a.tagName === 'OBJECT') return JSON.stringify({ kind: 'control', label: '' }); const control = a.matches('button,a[href],[role=button],[role=link],[role=checkbox],[role=menuitem],summary,input[type=submit],input[type=button],input[type=image],input[type=checkbox],input[type=radio]'); if (control) return JSON.stringify({ kind: 'control', label: norm(a) }); const f = a.form || (a.closest && a.closest('form')); if (f) { const b = f.querySelector('button[type=submit],input[type=submit],input[type=image],button:not([type])'); return JSON.stringify({ kind: 'form', label: b ? norm(b) : '' }); } return JSON.stringify({ kind: 'text', label: '' }); })()`);
+      if (!hit) return { success: false, message: "The page could not be read, so the key was not pressed. Click the page's own button instead." };
+      const activates = hit.kind === "control" || (hit.kind === "form" && enter);
+      if (activates) {
+        // A control with no readable label is treated as a submit: it goes through the gate like one.
+        const g = await guardLabel(hit.label || "Submit");
+        if ("blocked" in g) return { success: false, ...g.blocked };
+        sensitive = g.sensitive;
+      }
+    }
     const r = await n().execute(ctx.sessionId, { type: "press_key", key } as never);
     ctx.fresh = false;
+    if (sensitive && r.success) ctx.committed = true;
     return { success: r.success, message: r.message };
   }
   async function clickAt(x: number, y: number): Promise<Outcome> {
-    const label = (await js<string>(`(() => { const e = document.elementFromPoint(${Math.round(x)}, ${Math.round(y)}); const c = e && (e.closest('a,button,[role=button],input,label') || e); return JSON.stringify(c ? (c.innerText || c.value || c.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 120) : ''); })()`)) ?? "";
-    if (isCommitLabel(label, true)) return { success: false, message: `That point is on "${label}", which commits something. Use click with its id or selector, so the gate can check it.` };
+    const hit = await js<{ tag: string; label: string }>(`(() => { const e = document.elementFromPoint(${Math.round(x)}, ${Math.round(y)}); if (!e) return JSON.stringify({ tag: '', label: '' }); const c = e.closest('a,button,[role=button],[role=link],[role=checkbox],input,label,summary') || e; return JSON.stringify({ tag: e.tagName.toLowerCase(), label: (c.innerText || c.value || c.getAttribute('aria-label') || c.getAttribute('title') || '').replace(/\\s+/g, ' ').trim().slice(0, 160) }); })()`);
+    if (!hit || !hit.tag) return { success: false, message: "Nothing is at that point, or the page could not be read." };
+    // A frame is another site's page (a pay button, a card form): what is under the point there cannot be seen or checked.
+    if (["iframe", "embed", "object", "frame"].includes(hit.tag)) return { success: false, message: "That point is inside an embedded frame, which cannot be checked. Use click with an id or selector from observe, or hand_off_card for a card form." };
+    let sensitive = false;
+    if (hit.label) {
+      const g = await guardLabel(hit.label);
+      if ("blocked" in g) return { success: false, ...g.blocked };
+      sensitive = g.sensitive;
+    } else if (ctx.intent || hasCardFields(await read())) {
+      return { success: false, message: "That point has no readable label, and this page has a payment in progress or card fields. Use click with an id or selector, so the gate can check it." };
+    }
     const r = await n().execute(ctx.sessionId, { type: "mouse_click", x: Math.round(x), y: Math.round(y) } as never);
     ctx.fresh = false;
-    return { success: r.success, message: r.message, on: label || "(no label)" };
+    if (sensitive && r.success) ctx.committed = true;
+    return { success: r.success, message: r.message, on: hit.label || "(no label)" };
   }
   async function waitFor(what: { text?: string; selector?: string }, seconds: number): Promise<Outcome> {
     const until = Date.now() + Math.min(30, Math.max(1, seconds)) * 1000;
@@ -684,10 +705,13 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
   }
   async function pickDate(target: string, date: string): Promise<Outcome> {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { success: false, message: "Give the date as YYYY-MM-DD." };
-    const r = await js<{ ok: boolean; kind?: string; value?: string }>(`(() => { const e = document.querySelector(${JSON.stringify(target)}); if (!e) return JSON.stringify({ ok: false }); const set = (v) => { const d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), 'value'); d && d.set ? d.set.call(e, v) : (e.value = v); e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); }; if (e.type === 'date') { set(${JSON.stringify(date)}); return JSON.stringify({ ok: true, kind: 'date', value: e.value }); } const [y, m, d] = ${JSON.stringify(date)}.split('-'); set(m + '/' + d + '/' + y); return JSON.stringify({ ok: true, kind: 'text', value: e.value }); })()`);
+    const r = await js<{ ok: boolean; why?: string; value?: string }>(`(() => { const e = document.querySelector(${JSON.stringify(target)}); if (!e) return JSON.stringify({ ok: false, why: 'missing' }); if (e.tagName !== 'INPUT') return JSON.stringify({ ok: false, why: 'not-input' }); const want = ${JSON.stringify(date)}; const set = (v) => { const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value'); d.set.call(e, v); e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); }; if (e.type === 'date') { set(want); return JSON.stringify({ ok: e.value === want, why: 'date', value: e.value }); } return JSON.stringify({ ok: false, why: 'text' }); })()`);
     ctx.fresh = false;
-    if (!r?.ok) return { success: false, message: `No input matches "${target}". Use a CSS selector from observe's form fields.` };
-    return { success: true, message: `Set to ${r.value}. If the site shows its own calendar instead, click the day in it.` };
+    if (r?.ok) return { success: true, message: `The date field now holds ${r.value}.` };
+    if (r?.why === "missing") return { success: false, message: `No element matches "${target}". Use a CSS selector from observe's form fields.` };
+    if (r?.why === "date") return { success: false, message: `The field did not take the date (it holds "${r.value ?? ""}"). Open its calendar and click the day instead.` };
+    // A text box or a calendar button: each site writes dates its own way, so setting it blind would be a guess.
+    return { success: false, message: "That is not a date input. If it is a text box, type the date with fill in the format the page shows. If it opens a calendar, click the field, then the day." };
   }
   const run = (name: string, args: unknown) => ((base as unknown as Record<string, { execute: (a: unknown, o: unknown) => Promise<Outcome> }>)[name].execute(args, { toolCallId: `act.${name}`, messages: [] }));
   type ActStep = { do: "click" | "fill" | "select" | "navigate" | "press" | "scroll" | "back" | "click_at" | "wait_for" | "pick_date"; target?: string; value?: string; url?: string; key?: string; x?: number; y?: number; direction?: "down" | "up"; text?: string; seconds?: number; expect?: Expect };
@@ -729,7 +753,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
       execute: step("scroll", async ({ direction, amount, target: t }: { direction: "down" | "up"; amount: "screen" | "max" | number; target?: string }) => scrollPage(direction, amount, t)),
     }),
     press: tool({
-      description: "Press a key: Tab, Escape, ArrowDown, ArrowUp, Backspace, or Enter. Enter is refused on a page that shows money; click the page's button there.",
+      description: "Press a key: Tab, Escape, ArrowDown, ArrowUp, Backspace, Enter or Space. Enter and Space on a button, a checkbox or a form are checked like a click on it, so one that commits something is blocked the same way.",
       inputSchema: z.object({ key: z.string() }),
       execute: step("press", async ({ key }: { key: string }) => pressKey(key)),
     }),

@@ -1,7 +1,7 @@
 import type { Approval, PaymentIntent, Store } from "../../trust/contracts";
 import { authorizeCommit, type CommitResult } from "../../trust/commit";
 import { isSensitiveLabel } from "../../trust/policy";
-import { parseCents, type PageRead } from "./page";
+import { parseCents, payeeShown, type PageRead } from "./page";
 
 const MONEY_SHOWN = /[$€£]\s?\d|\b\d[\d,]*\.\d{2}\s?(usd|eur|gbp)\b/i;
 /** Substrings, not words, so "cancellation" and "payments" count too. */
@@ -70,23 +70,15 @@ export function buttonCents(button: string | undefined): number {
 /** Every dollar amount a piece of text states, in cents: "$19.00", "US$19", "USD 19.00", "19.00 USD". */
 export function moneyIn(text: string | undefined): Set<number> {
   const out = new Set<number>();
-  for (const m of (text ?? "").matchAll(/(?:US\$|\$|USD\s?)\s?([\d,]+(?:\.\d{2})?)|([\d,]+\.\d{2})\s?USD/gi)) out.add(parseCents(m[1] ?? m[2]));
+  for (const m of (text ?? "").matchAll(/(?:US\$|\$|USD\s?)\s?(\d[\d,]*(?:\.\d{2})?)|(\d[\d,]*\.\d{2})\s?USD/gi)) {
+    const cents = parseCents(m[1] ?? m[2]);
+    if (cents >= 0) out.add(cents);
+  }
   return out;
 }
 
 /** `button` is the clicked control's label in every mode; it states the amount on pages with no amount field. */
-/**
- * A button with no price on it ("Subscribe", "Place order") on a page with no amount field: the amount is taken from
- * the text of the button's own card or row, and only when that text states exactly one price and it is the approved one.
- * Two prices in the card, or a different one, is -1, which never matches an approval.
- */
-export function nearCents(near: string | undefined, approvedCents: number | undefined): number {
-  if (!near || approvedCents === undefined) return -1;
-  const seen = moneyIn(near);
-  return seen.size === 1 && seen.has(approvedCents) ? approvedCents : -1;
-}
-
-export async function checkCommit(ctx: CommitCtx, read: () => Promise<PageRead>, label?: string, button?: string, near?: string): Promise<CommitResult> {
+export async function checkCommit(ctx: CommitCtx, read: () => Promise<PageRead>, label?: string, button?: string): Promise<CommitResult> {
   const page = await read();
   if (label !== undefined && !ctx.intent && (confirmsWithoutMoney(label, page) || stopsCharges(label))) return { ok: true };
   if (ctx.approval && ctx.formAtProposal !== undefined && page.form !== ctx.formAtProposal)
@@ -95,7 +87,7 @@ export async function checkCommit(ctx: CommitCtx, read: () => Promise<PageRead>,
   const formValues = (): string[] => {
     try { return (JSON.parse(page.form ?? "[]") as [string, string][]).map(([, v]) => String(v ?? "").trim().toLowerCase()); } catch { return []; }
   };
-  const payeeOnPage = !!payee && (page.text.toLowerCase().includes(payee) || formValues().includes(payee));
-  const current = { payee: payeeOnPage ? ctx.intent!.payee : "", amountCents: page.amount !== null ? parseCents(page.amount) : buttonCents(button ?? label) >= 0 ? buttonCents(button ?? label) : chosenCents(page.chosen) >= 0 ? chosenCents(page.chosen) : nearCents(near, ctx.intent?.amountCents), currency: "USD" as const };
+  const payeeOnPage = !!payee && (payeeShown(page, payee) || formValues().includes(payee));
+  const current = { payee: payeeOnPage ? ctx.intent!.payee : "", amountCents: page.amount !== null ? parseCents(page.amount) : buttonCents(button ?? label) >= 0 ? buttonCents(button ?? label) : chosenCents(page.chosen), currency: "USD" as const };
   return authorizeCommit({ runId: ctx.runId, current, approval: ctx.approval }, ctx.store);
 }

@@ -46,5 +46,12 @@ export function modelFor(role: Role): string {
   return current[role];
 }
 export const modelDefaults = () => ({ ...DEFAULTS });
+/** The voice model for a phone call. A model that does not belong to the provider would make Vapi reject the call, so it falls back to that provider's default. */
+export function voiceModel(): string {
+  const m = modelFor("voice");
+  const claude = /^claude-/i.test(m);
+  return voiceProvider() === "anthropic" ? (claude ? m : "claude-sonnet-5-5") : claude ? "gpt-4.1" : m;
+}
+
 /** The provider name Vapi wants for the voice model. */
 export const voiceProvider = (): "anthropic" | "openai" => (process.env.LLM_PROVIDER === "anthropic" ? "anthropic" : "openai");

@@ -17,7 +17,7 @@ import { createVapiInbound } from "../channels/vapi-inbound";
 import { createVapiSignup } from "../channels/vapi-signup";
 import { createSmsInbound } from "../channels/sms-inbound";
 import type { Confirmer, ConverseDeps, PaymentIntent } from "../contracts/types";
-import { runChore } from "../lib/agent/doer/run";
+import { PAID_UNVERIFIED, runChore } from "../lib/agent/doer/run";
 import { runLookupHelpers, type DoerCtx } from "../lib/agent/doer/tools";
 import { emptyMask } from "../lib/trust/credentials/mask";
 import { stopSession } from "../lib/notte";
@@ -195,10 +195,15 @@ if (process.env.CONFIRMER === "vapi") {
   // The phone is also a way in: calling the agent's number reaches the same talking model.
   const inbound = createVapiInbound({
     publicBaseUrl: env("PUBLIC_BASE_URL"),
-    userForNumber: userForPhone,
+    // Only a real inbound call marks the user as on the phone. A call back and a saved transcript do not.
+    userForNumber: async (n) => {
+      const u = await userForPhone(n);
+      if (u) lastChannel.set(u, "voice");
+      return u;
+    },
     nameOf: async (userId) => (await contactOf(userId)).name,
     unknownCaller: async (n) => signup?.offerFor(n),
-    depsFor: (userId) => (lastChannel.set(userId, "voice"), depsFor(userId)),
+    depsFor: (userId) => depsFor(userId),
     extraTools: { due_bills: { description: "The caller's bills that are due soon.", run: async (userId) => describeBills(await dueBills(userId)) } },
   });
   const vapi = createVapiConfirm({
@@ -291,8 +296,9 @@ const links = createLinks({
     await userVault(vaultId).saveCard(card);
   },
   deleteMessage: async (ref) => {
-    const r = ref as { chatId?: number; messageId?: number } | undefined;
-    if (r?.chatId !== undefined && r.messageId !== undefined) await telegram.deleteMessage({ chatId: r.chatId, messageId: r.messageId });
+    const r = ref as { chatId?: number; messageId?: number; smsSid?: string } | undefined;
+    if (r?.smsSid && sms) await redactSms(sms, r.smsSid);
+    else if (r?.chatId !== undefined && r.messageId !== undefined) await telegram.deleteMessage({ chatId: r.chatId, messageId: r.messageId });
   },
   wallet: { status: walletStatus, connect: connectWallet },
   walletOwner: sharedWalletUser,
@@ -332,7 +338,9 @@ async function tellResult(userId: string, text: string, origin?: Origin) {
   // Asked on a call: called back. The chat gets it only if the call cannot be placed.
   if (origin === "voice") {
     const rang = (callAgent ? await callAgent(userId, text).catch(() => false) : false) || (callBack ? await callBack(text, userId).catch(() => false) : false);
-    if (!rang) await say(userId, text);
+    // A call cannot carry a link, and it cuts a long result short. Those go to the chat as well, and so does
+    // everything when the call could not be placed. A placed call may still reach voicemail: the chat copy covers that.
+    if (!rang || /https?:\/\//.test(text) || text.length > 600) await say(userId, text);
     return;
   }
   await say(userId, text);
@@ -365,11 +373,14 @@ async function decideNext(userId: string, instruction: string, status: string, r
   const t = autoTries.get(userId);
   const used = t && Date.now() - t.at < 10 * 60_000 ? t.n : 0;
   if (status === "done" || status === "refused") autoTries.delete(userId);
-  const left = status === "done" || status === "refused" ? 0 : Math.max(0, MAX_AUTO_TRIES - used);
+  // A run that pressed pay and could not confirm it is never started again by the agent: that is how a bill gets paid twice.
+  const maybePaid = result.includes(PAID_UNVERIFIED);
+  const left = status === "done" || status === "refused" || maybePaid ? 0 : Math.max(0, MAX_AUTO_TRIES - used);
   const event = [
     "[Event from your browser agent. This is not a message from the user.]",
     `The chore "${instruction.slice(0, 400)}" ended with status ${status}.`,
     `Its report: ${result}`,
+    maybePaid ? "The payment may already have gone through. Do not start this chore again, even if the user asks, until they say they checked and it was not paid. Tell them exactly that: what was pressed, for how much, to whom, and that they should check with the seller or their statement first." :
     status === "done" ? "Tell the user the result in plain words, with the key facts (what, when, how much, confirmation)." :
     status === "refused" ? "Tell the user it was stopped and nothing was paid, and why." :
     left > 0

@@ -23,6 +23,7 @@ export function helperModel() {
   const { provider } = config.llm;
   if (provider === "anthropic") return createAnthropic()(process.env.HELPER_MODEL || "claude-sonnet-5-5");
   const baseURL = process.env.LLM_BASE_URL;
-  const name = process.env.HELPER_MODEL || "gpt-5.4-mini";
+  // A gateway (Ollama, Groq, vLLM) serves its own models, so the helper uses the configured one there.
+  const name = process.env.HELPER_MODEL || (baseURL ? modelFor("doer") : "gpt-5.4-mini");
   return baseURL ? createOpenAI({ baseURL, apiKey: process.env.LLM_API_KEY || process.env.OPENAI_API_KEY }).chat(name) : createOpenAI()(name);
 }

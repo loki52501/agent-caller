@@ -7,7 +7,16 @@ export type Element = { id: string; type: string; label: string };
 /** form: every form control's state (value, checked, selected), passwords and card fields left out (the user types the card after approval, so it must not lock the form). Locks the whole form at approval time. */
 /** chosen: the visible row text of each checked radio, so a "No charge" choice can be read as $0 from the page. */
 /** paidExtras: label text of each ticked checkbox whose label shows a price (an add-on that raises the real charge). */
-export type PageRead = { url: string; text: string; amount: string | null; form?: string; chosen?: string[]; paidExtras?: string[] };
+export type PageRead = { url: string; text: string; amount: string | null; form?: string; chosen?: string[]; paidExtras?: string[]; title?: string; /** A card input or a payment provider's frame is on the page. Card inputs are left out of `form`, so this says they are there. */ cardFields?: boolean };
+
+/** Is this payee named on the page? The body text, the title and the site's own host count, the same as in the gatekeeper's snapshot. */
+export function payeeShown(page: PageRead, payee: string): boolean {
+  const want = payee.trim().toLowerCase();
+  if (!want) return false;
+  let host = "";
+  try { host = new URL(page.url).hostname; } catch { /* no address */ }
+  return `${page.text}\n${page.title ?? ""}\n${host}`.toLowerCase().includes(want);
+}
 
 /** Run JS in the page and return the raw string Notte gives back (a JSON-encoded value). */
 export async function evalRaw(sessionId: string, code: string): Promise<string | undefined> {
@@ -47,6 +56,8 @@ const readPageJs = (mask?: PageMask) => `(() => {
   const perUnit = ${PER_UNIT_TOTAL_JS};
   return JSON.stringify({
     url: location.href,
+    title: document.title,
+    cardFields: !!document.querySelector('input[autocomplete^="cc-" i], input[name*="card" i], input[id*="card" i], input[name*="cvv" i], input[name*="cvc" i], input[id*="cvv" i], input[id*="cvc" i], input[aria-label*="card number" i], input[placeholder*="card number" i], iframe[src*="stripe" i], iframe[src*="paddle" i], iframe[src*="paypal" i], iframe[src*="braintree" i], iframe[src*="adyen" i], iframe[name*="card" i], iframe[title*="card" i], iframe[title*="payment" i]'),
     text: document.body.innerText,
     amount: amt ? val(amt) ?? null : perUnit ? perUnit.total : null,
     paidExtras: [...document.querySelectorAll('input[type=checkbox]:checked')].map((e) => (((e.closest && e.closest('label,tr,li,p')) || e.parentElement || {}).innerText || '').trim()).filter((t) => /[$€£]\s?\d/.test(t)).map((t) => t.slice(0, 100)),

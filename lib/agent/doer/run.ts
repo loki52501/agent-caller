@@ -180,6 +180,9 @@ async function recordViewer(store: unknown, runId: string, viewerUrl: string | n
   await setViewer.call(store, runId, { liveUrl }).catch(() => {});
 }
 
+/** Starts the report of a run that pressed pay and could not confirm it. The agent never retries such a run by itself. */
+export const PAID_UNVERIFIED = "This payment may already have gone through.";
+
 export async function buildReport(ctx: DoerCtx, error?: string): Promise<Report> {
   return withAssumptions(ctx.req.instruction, await reportFor(ctx, error));
 }
@@ -203,6 +206,10 @@ async function reportFor(ctx: DoerCtx, error?: string): Promise<Report> {
   if (decision && !APPROVED.includes(decision.state))
     return { ...common, status: "refused", summary: `${finished?.summary ?? "The gate refused the payment."} (gate: ${decision.state}: ${decision.reasons.join(" ")})` };
   if (ctx.loginRefused) return { ...common, status: "needs_user", summary: `The login could not be filled in (${ctx.loginRefused}). Kai needs to sign in or try again.` };
+  // Cut off after an approved pay click and before the receipt was read: the money may have moved. Never a plain
+  // failure, and never something to try again blindly.
+  if (ctx.committed && intent && !receipt && (error || !finished || finished.status !== "done"))
+    return { ...common, status: "needs_user", summary: `${PAID_UNVERIFIED} I pressed the final button for $${(intent.amountCents / 100).toFixed(2)} to ${intent.payee} after it was approved, but I did not get to read a confirmation${error ? ` (${error.slice(0, 160)})` : ""}. Check with ${intent.payee} or your statement before anything is paid again.${finished?.summary ? ` My notes: ${finished.summary.slice(0, 400)}` : ""}` };
   if (error || !finished) return { ...common, status: "failed", summary: error ?? "Stopped without finishing." };
   // A chore that never proposed a payment (a booking, a form) has no receipt to verify; one that proposed or paid does.
   const unverified = finished.status === "done" && Boolean(intent || receipt);
