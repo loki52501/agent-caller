@@ -5,7 +5,7 @@ import { generateText } from "ai";
 import { model } from "../../llm";
 
 export type Review = { complete: boolean; missing: string[] };
-export type ReviewInput = { instruction: string; rules: string; notes: string[]; actions: string[]; status: string; summary: string };
+export type ReviewInput = { instruction: string; rules: string; sites?: string; notes: string[]; actions: string[]; status: string; summary: string };
 
 const SYSTEM = `You check another agent's work on one chore for a user, before it reports back.
 You see the chore, the user's standing rules, the agent's notes, the log of what it really did in the browser, and what it is about to claim.
@@ -13,6 +13,7 @@ Name required steps that are MISSING or numbers that are WRONG. Look for:
 - a step the chore or a rule requires that the log does not show (one action per person or per service when several are needed; a follow-up a rule asks for; acting where the deal happened before escalating);
 - the chore's main action replaced by a weaker one (turning on auto-pay instead of paying the bill that is due now; drafting instead of sending);
 - a form submitted without something a rule asks for when applicable (the user's insurance, a membership number) although the form had a field for it;
+- a chore about "everything" or "all" where a listed site that could be involved was never opened (the log shows no login or goto for it): name the site;
 - stopping (needs_user, failed) although the notes and log hold everything needed to go on;
 - arithmetic that does not follow from the notes (shares, remainders, totals with fees against a cap);
 - a claim in the summary that an ACTION happened when the log shows no such action.
@@ -26,6 +27,7 @@ export async function reviewCompletion(a: ReviewInput): Promise<Review> {
   const prompt = [
     `Chore: ${a.instruction}`,
     `Standing rules:\n${a.rules}`,
+    `Sites the user uses:\n${a.sites ?? "(not given)"}`,
     `Agent's notes:\n${a.notes.join("\n") || "(none)"}`,
     `What the agent did (in order):\n${a.actions.join("\n") || "(nothing)"}`,
     `About to claim: status ${a.status}. ${a.summary}`,

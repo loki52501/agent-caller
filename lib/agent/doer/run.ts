@@ -68,7 +68,7 @@ export const runChore: RunChore = async (req, deps) => {
       });
     // Bench (or DOER_REVIEW=1): an independent completion check may send the doer back once before it reports.
     if (req.mode === "bench" || process.env.DOER_REVIEW === "1")
-      ctx.review = (claim) => reviewCompletion({ instruction: req.instruction, rules, notes: ctx.notes ?? [], actions: ctx.actions ?? [], ...claim });
+      ctx.review = (claim) => reviewCompletion({ instruction: req.instruction, rules, sites, notes: ctx.notes ?? [], actions: ctx.actions ?? [], ...claim });
     const system = doerSystem({ rules, sites, lessons, mode: req.mode, ...(typeof (vault as { owner?: unknown }).owner === "string" ? { owner: (vault as { owner?: string }).owner } : {}), ...(process.env.DOER_USER_PHONE ? { phone: process.env.DOER_USER_PHONE } : {}) });
     let report: Report | undefined;
     let prompt = req.instruction;
