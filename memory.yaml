@@ -164,6 +164,7 @@ next_steps_in_order:
   - "Owner files on BuilderBase by 17:00 using SUBMISSION.md. Stop adding features by 16:30."
 
 since_15_12:   # second session
+  - "16:27 OWNER DECISION: do not merge anything more from Prajit (branch browser) and do not watch or post in the WhatsApp Caller group. The merge of browser at 16:23 (7cf9021) was reverted in 6eb2ad5 because it changed the agent loop. Merges up to 5fe55bb (15:46) are still in main."
   - "The user put this session in charge of the whole project, Notte and the browser agent included."
   - "Real logins are allowed: the test-accounts-only line left TEAMMATE.md, the ParaBank chore signs in when it meets a login form, the talking model no longer says it cannot log in. Logins still never pass through a model."
   - "agent/link.ts: talking-model tools link_site (live browser on the user's Notte profile, link by Telegram or text, DONE saves) and link_payment (Notte wallet link, wallet owner only = SHARED_WALLET_USER, default demo; NOTTE_PAYMENT_MODE=live for real cards, default test). Tested with fakes only. Wallet status was not_connected at 15:18."
