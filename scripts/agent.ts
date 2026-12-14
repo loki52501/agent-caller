@@ -327,8 +327,8 @@ async function decideNext(userId: string, instruction: string, status: string, r
     status === "done" ? "Tell the user the result in plain words, with the key facts (what, when, how much, confirmation)." :
     status === "refused" ? "Tell the user it was stopped and nothing was paid, and why." :
     left > 0
-      ? `Decide the next step yourself. If the report shows a way forward that needs nothing from the user (another site, a direct airline or seller page it named, a clearer instruction), call start_chore now with again true and a better instruction that includes what was learned, then tell the user in one sentence what you are trying next. You have ${left} automatic ${left === 1 ? "try" : "tries"} left. If only the user can supply what is missing (a login, a choice, their details, an approval), ask them for exactly that.`
-      : "No automatic tries are left. Tell the user plainly what was done, what is still missing, and what you need from them.",
+      ? `Decide the next step yourself. If the report shows a way forward that needs nothing from the user (another site, a direct airline or seller page it named, a clearer instruction), call start_chore now with again true and a better instruction that includes what was learned, then tell the user in one sentence what you are trying next. You have ${left} automatic ${left === 1 ? "try" : "tries"} left. If only the user can supply what is missing (a login, a choice, their details, an approval), ask them for exactly that. If you cannot tell which way forward is right, give them two or three numbered options and say which you would pick.`
+      : "No automatic tries are left. Tell the user plainly what was done and what is still missing, then give them two or three numbered options for what to do next and say which you would pick.",
     "Reply with the message for the user only.",
   ].join("\n");
   try {
