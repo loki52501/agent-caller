@@ -84,3 +84,17 @@ describe("toolsmith", () => {
     expect(JSON.parse(await readFile(path.join(root, "tools", "composed", "find_on_site.json"), "utf8")).steps).toHaveLength(4);
   });
 });
+
+describe("shipped recipes", () => {
+  it("are all valid, and find_flights encodes what it puts in the address", async () => {
+    const { loadRecipes } = await import("../lib/agent/doer/composed");
+    const recipes = await loadRecipes();
+    const ff = recipes.find((r) => r.name === "find_flights")!;
+    expect(ff).toBeTruthy();
+    const f = fakeBase();
+    const t = composedTool(ff, f.base);
+    await (t.execute as unknown as (a: Record<string, string>, o: unknown) => Promise<unknown>)({ origin: "San Francisco", destination: "New York & Newark", date: "2026-12-17" }, {});
+    expect(f.calls[0][1].url).toContain("from%20San%20Francisco%20to%20New%20York%20%26%20Newark%20on%202026-12-17");
+    expect(f.calls.map((c) => c[0])).toEqual(["goto", "observe"]);
+  });
+});

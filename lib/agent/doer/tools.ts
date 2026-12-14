@@ -44,6 +44,8 @@ export type DoerCtx = {
   mask: PageMask;
   /** Set when a login request did not end in a fill. The run then ends with status needs_user. */
   loginRefused?: string;
+  /** Live: the doer tried to stop early once and was sent back to try other routes. */
+  pushedBack?: boolean;
   intent?: PaymentIntent;
   approval?: Approval;
   formAtProposal?: string;
@@ -107,6 +109,8 @@ export function unaskedExtras(extras: string[] | undefined, instruction: string)
     return !instruction.toLowerCase().includes(w.toLowerCase());
   });
 }
+
+const GIVE_UP_PUSHBACK = "Not accepted yet: the chore is not finished. If the only thing missing is something the user alone can give (a login, a choice between options, their details, an approval), call finish again with needs_user and say exactly what you need. Otherwise keep going: a site that was awkward is not a reason to stop. Try another route now: a composed tool that fits (for flights, find_flights), the provider's own site from web_search results, or another search site. Read the page after each action and carry on until the chore is done or the gate decides.";
 
 export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
   const n = () => notte().sessions;
@@ -500,6 +504,11 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
       execute: step("finish", async (input: { status: Report["status"]; summary: string; ruleChecks: RuleCheck[] }) => {
         const back = ctx.reportedOnce ? undefined : await sentBack(input.status, input.summary);
         if (back) return { ok: false, message: back };
+        // Live: giving up because a site was awkward is not accepted the first time. The doer goes round the loop again.
+        if (ctx.req.mode !== "bench" && (input.status === "needs_user" || input.status === "failed") && !ctx.intent && !ctx.loginRefused && !ctx.pushedBack) {
+          ctx.pushedBack = true;
+          return { ok: false, message: GIVE_UP_PUSHBACK };
+        }
         ctx.finished = input;
         return { ok: true };
       }),

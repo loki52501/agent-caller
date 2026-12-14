@@ -94,7 +94,8 @@ export function composedTool(recipe: Recipe, base: Record<string, { execute?: un
         for (const [i, s] of recipe.steps.entries()) {
           const run = base[s.tool]?.execute as Exec | undefined;
           if (!run) { ok = false; last = { error: `${s.tool} is not available in this run.` }; break; }
-          const args = Object.fromEntries(Object.entries(s.args).map(([k, v]) => [k, v.replace(USED, (_m, p: string) => input[p] ?? "")]));
+          // A value placed inside a larger address is encoded; a value that is the whole argument goes in as given.
+          const args = Object.fromEntries(Object.entries(s.args).map(([k, v]) => [k, v.replace(USED, (m, p: string) => (k === "url" && v.trim() !== m ? encodeURIComponent(input[p] ?? "") : input[p] ?? ""))]));
           last = await run(args, { toolCallId: `${recipe.name}.${i}`, messages: [] });
           const good = !failed(last);
           // The closing observe of a recipe that acted is the check on that action.

@@ -1,0 +1,14 @@
+{
+  "name": "find_flights",
+  "description": "Open the list of one-way flights between two places on a date, with prices, in one step. Use it for any flight chore instead of filling in a flight search form by hand. Then read the fares and open the booking option of the flight you choose.",
+  "primitive": "act",
+  "params": [
+    { "name": "origin", "description": "Where the flight leaves from: a city or airport code, such as San Francisco or SFO" },
+    { "name": "destination", "description": "Where it goes: a city or airport code, such as New York or JFK" },
+    { "name": "date", "description": "The departure date as YYYY-MM-DD" }
+  ],
+  "steps": [
+    { "tool": "goto", "args": { "url": "https://www.google.com/travel/flights?q=Flights%20from%20{{origin}}%20to%20{{destination}}%20on%20{{date}}%20one%20way%20economy&hl=en-US&gl=US&curr=USD" } },
+    { "tool": "observe", "args": {} }
+  ]
+}
