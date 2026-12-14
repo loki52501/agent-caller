@@ -101,6 +101,8 @@ export type Report = {
   ruleChecks: RuleCheck[];
   capDecision?: { capCents: number; spentTodayCents: number; requestedCents: number; allowed: boolean };
   gate?: GateDecision;
+  /** The final button was pressed after approval and no receipt was verified. Never start such a chore again without the user. */
+  maybePaid?: boolean;
 };
 
 export type ChoreRequest = {
@@ -112,7 +114,7 @@ export type ChoreRequest = {
   mode: "live" | "bench";
 };
 
-export type ChoreDeps = { store: Store; confirmer: Confirmer };
+export type ChoreDeps = { store: Store; confirmer: Confirmer; /** Aborts the run: the user said stop. */ signal?: AbortSignal };
 
 /** The single entry point. The bench adapter, the demo and the channels all call this. */
 export type RunChore = (req: ChoreRequest, deps: ChoreDeps) => Promise<Report>;

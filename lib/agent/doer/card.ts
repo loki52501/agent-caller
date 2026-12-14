@@ -9,6 +9,7 @@
 //   placeholders in notte-identity.ts. Whether the swap fires for a payment's vault on this session is NOT documented:
 //   fillCard therefore fails closed when a required placeholder is still in the field afterwards.
 import { notte } from "../../notte";
+import { CARD_FIELD_JS } from "../../trust/credentials/mask";
 import { evalRaw, parseEvaluated } from "./page";
 import type { DoerCtx } from "./tools";
 
@@ -53,7 +54,12 @@ export type FillCardResult = { card_filled: boolean; filled: string[]; reason?: 
 const quote = (s: string) => JSON.stringify(s);
 /** Reads back only whether each selector still holds exactly its placeholder. No page value is returned. */
 const stillPlaceholder = (sel: string, ph: string) => `(() => { const e = document.querySelector(${quote(sel)}); return JSON.stringify(!!e && e.value === ${quote(ph)}); })()`;
-const isInput = (sel: string) => `(() => { const e = document.querySelector(${quote(sel)}); return JSON.stringify(!!e && (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA')); })()`;
+/**
+ * Is this selector a field the card may go into? The number, expiry and security code go only into an input that is
+ * a card field by the same test the page readers use to hide them, so what is typed can never be read back. The
+ * holder's name goes only into a name field.
+ */
+const isCardField = (sel: string, key: string) => `(() => { ${CARD_FIELD_JS} const e = document.querySelector(${quote(sel)}); if (!e || e.tagName !== 'INPUT') return JSON.stringify(false); if (${quote(key)} === 'holder') { const hint = [e.name, e.id, e.placeholder, e.getAttribute('aria-label'), e.getAttribute('autocomplete'), ((e.labels && e.labels[0]) || {}).innerText].join(' '); return JSON.stringify(/name|holder/i.test(hint) && !isCard(e)); } return JSON.stringify(isCard(e)); })()`;
 
 /**
  * Fill card fields with placeholders so Notte swaps in the real values inside the browser. Refuses unless a payment
@@ -66,7 +72,7 @@ async function fillFromVault(ctx: DoerCtx, fields: CardFields, holder: string): 
   if (keys.length === 0) return fail("Give at least one field selector (number, holder, expiry, cvv).");
   const s = ctx.sessionId;
   for (const k of keys)
-    if (parseEvaluated<boolean>(await evalRaw(s, isInput(fields[k]!))) !== true) return fail(`The ${k} selector is not a text input on this page.`);
+    if (parseEvaluated<boolean>(await evalRaw(s, isCardField(fields[k]!, k))) !== true) return fail(`The ${k} selector is not a ${k === "holder" ? "name" : "card"} field on this page, so nothing was filled. If the card form is inside a payment provider's frame, use hand_off_card.`);
   const filled: string[] = [];
   for (const k of keys) {
     const r = await notte().sessions.execute(s, { type: "fill", selector: fields[k]!, value: k === "holder" ? holder : CARD_PLACEHOLDER[k] });
@@ -104,7 +110,7 @@ export async function fillCard(
   if (keys.length === 0) return fail("Give at least one field selector (number, holder, expiry, cvv).");
   const s = ctx.sessionId;
   for (const k of keys)
-    if (parseEvaluated<boolean>(await evalRaw(s, isInput(fields[k]!))) !== true) return fail(`The ${k} selector is not a text input on this page.`);
+    if (parseEvaluated<boolean>(await evalRaw(s, isCardField(fields[k]!, k))) !== true) return fail(`The ${k} selector is not a ${k === "holder" ? "name" : "card"} field on this page, so nothing was filled. If the card form is inside a payment provider's frame, use hand_off_card.`);
 
   const api = deps.api ?? restPayments;
   const { intent } = ctx;

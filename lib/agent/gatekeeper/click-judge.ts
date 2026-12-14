@@ -20,8 +20,12 @@ const CARD_FIELD = /card.?(number|no)|cc-?num|cvv|cvc|security.?code|expir/i;
 const MONEY_LABEL = /\bpay|purchas|\bbuy|place (your )?order|transfer|\bwire|withdraw|deposit|charge|refund|donat/i;
 
 /** Code's own line: these never go to the model. */
+// A page that names a stored way to pay (a saved card, "billed to Visa ending 4242") can charge on one click, so a
+// click there is never left to a model. The whole page text is searched, not just its start.
+const SAVED_METHOD = /\bending (in )?\d{4}\b|[•*xX·]{2,}\s?\d{4}\b|\bsaved (card|payment)|\b(card|payment method) on file\b|\bbilled to\b|\bdefault (card|payment)|\b(visa|mastercard|amex|american express|discover)\b[^.\n]{0,40}\d{4}\b|\bpay(ing)? with (your )?(saved|stored)|\b1-click\b|\bone-click\b/i;
+
 export const judgeable = (label: string, page: { form?: string; text: string; cardFields?: boolean }): boolean =>
-  !page.cardFields && !MONEY_LABEL.test(label) && !CARD_FIELD.test(page.form ?? "") && !/card number|cvv|cvc/i.test(page.text.slice(0, 20000));
+  !page.cardFields && !MONEY_LABEL.test(label) && !SAVED_METHOD.test(page.text) && !CARD_FIELD.test(page.form ?? "") && !/card number|cvv|cvc/i.test(page.text.slice(0, 20000));
 
 export const modelClickJudge: ClickJudge = async ({ label, url, pageText, instruction }) => {
   try {

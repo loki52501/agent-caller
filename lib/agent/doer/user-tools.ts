@@ -1,5 +1,5 @@
 // Live-mode tools that reach the user through Lokesh's userChannel(): a screenshot of the page, and a form question.
-import { userChannel, type FormField } from "../../../channels/user-channel";
+import { asksForSecret, userChannel, type FormField } from "../../../channels/user-channel";
 import { evalRaw } from "./page";
 import type { DoerCtx } from "./tools";
 
@@ -31,8 +31,7 @@ export async function sendScreenshot(ctx: DoerCtx, caption: string, shoot: (sid:
 const SECRET = /pass(word|code)?|pin\b|otp|one.?time|cvv|cvc|card|expir|ssn|social.?security|security.?code|login|username/i;
 
 export async function askUser(ctx: DoerCtx, question: string, fields: FormField[]) {
-  // A choice between options is not a secret, even when an option mentions a card or a pass.
-  const bad = fields.find((f) => f.key !== "choice" && (SECRET.test(f.key) || SECRET.test(f.label)));
+  const bad = fields.find((f) => asksForSecret(question, f, SECRET));
   if (bad) return { answered: false, why: `"${bad.label}" is a login, passcode or card field. Use login or needs_credentials for logins and hand_off_card for cards; never ask_user.` };
   if (fields.length === 0 || fields.length > 8) return { answered: false, why: "Ask for 1 to 8 fields." };
   const ch = userChannel();

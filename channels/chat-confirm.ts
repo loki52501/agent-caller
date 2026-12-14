@@ -35,7 +35,13 @@ export function createChatConfirm(opts: { store: Store; send: (userId: string, t
   /** Call first on every inbound message. Consumes APPROVE and NO replies while a payment is waiting. */
   async function intercept(m: { userId: string; text: string }): Promise<{ consumed: boolean; reply?: string }> {
     const p = pending.get(m.userId);
-    const approve = /^\s*APPROVE\b\s*(\S*)\s*$/i.exec(m.text);
+    // Anything that starts with APPROVE is taken here, whatever follows ("APPROVE 1234 thanks", "approve: 12 34"), and
+    // so is a bare run of digits while a payment is waiting: a passcode must never reach a model or the history.
+    const starts = /^\s*APPROVE\b/i.test(m.text);
+    const bare = Boolean(p) && /^\s*\d[\d\s-]{2,10}\d\s*$/.test(m.text);
+    // The passcode is the first run of digits after APPROVE (it is typed on a keypad elsewhere, so it is digits).
+    const code = starts ? (/^\s*APPROVE\b\D*(\d[\d\s-]*\d|\d)/i.exec(m.text)?.[1] ?? "").replace(/\D/g, "") : bare ? m.text.replace(/\D/g, "") : "";
+    const approve = starts || bare ? [m.text, code] : null;
     if (approve) {
       // Consumed even with nothing pending, so a stray passcode never reaches a model or a log.
       if (!p) return { consumed: true, reply: "Nothing is waiting for approval." };

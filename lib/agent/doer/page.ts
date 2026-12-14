@@ -101,7 +101,13 @@ export async function refreshElements(sessionId: string, elements: Map<string, E
 export const target = (ref: string) => (/^[A-Z]{1,2}\d+$/.test(ref) ? { id: ref } : { selector: ref });
 
 /** Label of the element a click would hit. undefined = we could not tell (treated as sensitive). */
-export async function labelFor(sessionId: string, elements: Map<string, Element>, ref: string, mask?: PageMask): Promise<string | undefined> {
+export async function labelFor(sessionId: string, elements: Map<string, Element>, ref: string, mask?: PageMask, live = false): Promise<string | undefined> {
+  // Live runs: a CSS selector is read from the page as it is now, never from the last observe. A wizard that reuses one
+  // button ("Continue", then "Pay now") must be judged by what the button says at the moment of the click.
+  if (live && !/^[A-Z]{1,2}\d+$/.test(ref)) {
+    const now = parseEvaluated<{ label: string } | null>(await evalRaw(sessionId, `(() => { const e = document.querySelector(${JSON.stringify(ref)}); if (!e) return JSON.stringify(null); const txt = (x) => (x || '').replace(/\\s+/g, ' ').trim(); const control = e.matches('button,a,[role=button],[role=link],summary,input[type=submit],input[type=button],input[type=image]'); const label = control ? txt(e.innerText) || txt(e.value) || txt(e.getAttribute('aria-label')) || txt(e.getAttribute('title')) : txt(((e.labels && e.labels[0]) || {}).innerText) || txt(e.getAttribute('aria-label')) || txt(e.getAttribute('placeholder')) || txt(e.innerText) || txt(e.getAttribute('name')); return JSON.stringify({ label: label.slice(0, 160) }); })()`));
+    return now === null || now === undefined ? undefined : hide(mask, now.label);
+  }
   if (!elements.has(ref)) await refreshElements(sessionId, elements, mask);
   const known = elements.get(ref);
   if (known) return known.label;

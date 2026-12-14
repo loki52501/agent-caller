@@ -29,14 +29,14 @@ function setup(approved: boolean, statuses: string[] = ["ready"]) {
   const tools = buildDoerTools(ctx, async () => { throw new Error("no gate"); });
   return { ctx, store, api, sent, created, tools };
 }
-const FIELDS = { number: "#u", cvv: "#p" };
+const FIELDS = { number: "#cc", cvv: "#sec" };
 
 /** Notte swaps card placeholders inside the browser; the fake does the same for the test's own real value. */
 const swapping = () => {
   const exec = page.sessions.execute.bind(page.sessions);
   page.sessions.execute = async (id, a) => exec(id, a.type === "fill" && Object.values(CARD_PLACEHOLDER).includes(a.value as never) ? { ...a, value: REAL } : a);
 };
-beforeEach(() => { page = fakePage(); process.env.SHARED_WALLET_USER = "kai"; });
+beforeEach(() => { page = fakePage({ checkout: true }); process.env.SHARED_WALLET_USER = "kai"; });
 afterEach(() => { delete process.env.SHARED_WALLET_USER; });
 
 describe("fill_card", () => {
@@ -44,8 +44,8 @@ describe("fill_card", () => {
     const s = setup(false);
     const r = await (s.tools.fill_card.execute as (i: object, o: object) => Promise<unknown>)({ fields: FIELDS }, { toolCallId: "t", messages: [] });
     expect(r).toMatchObject({ card_filled: false });
-    expect(page.field("u")).toBe("");
-    expect(page.field("p")).toBe("");
+    expect(page.field("cc")).toBe("");
+    expect(page.field("sec")).toBe("");
     expect(s.created).toEqual([]);
   });
 
@@ -57,14 +57,25 @@ describe("fill_card", () => {
     expect(s.sent).toEqual(["https://link.test/approve/abc"]);
     expect(JSON.stringify(r)).not.toContain("link.test");
     expect(r).toEqual({ card_filled: true, filled: ["number", "cvv"] });
-    expect(page.field("u")).toBe(REAL);
+    expect(page.field("cc")).toBe(REAL);
   });
 
   it("fails closed when Notte did not swap the cvv placeholder (field still shows it)", async () => {
     const s = setup(true);
-    const r = await fillCard(s.ctx, { cvv: "#p" }, { api: s.api, wait: async () => {} });
+    const r = await fillCard(s.ctx, { cvv: "#sec" }, { api: s.api, wait: async () => {} });
     expect(r.card_filled).toBe(false);
-    expect(page.field("p")).toBe(CARD_PLACEHOLDER.cvv);
+    expect(page.field("sec")).toBe(CARD_PLACEHOLDER.cvv);
+  });
+
+  it("never types the card into a field that is not a card field", async () => {
+    swapping();
+    const s = setup(true);
+    const r = await fillCard(s.ctx, { number: "#note" }, { api: s.api, wait: async () => {} });
+    expect(r.card_filled).toBe(false);
+    expect(page.field("note")).toBe("hello");
+    const u = await fillCard(s.ctx, { number: "#u", cvv: "#p" }, { api: s.api, wait: async () => {} });
+    expect(u.card_filled).toBe(false);
+    expect(page.field("u")).toBe("");
   });
 
   it("no card digits in the tool output or any recorded step", async () => {

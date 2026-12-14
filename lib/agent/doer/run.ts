@@ -95,6 +95,7 @@ export const runChore: RunChore = async (req, deps) => {
     if (req.mode === "bench" || process.env.DOER_REVIEW === "1")
       ctx.review = (claim) => reviewCompletion({ instruction: req.instruction, rules, notes: ctx.notes ?? [], actions: ctx.actions ?? [], ...claim });
     if (req.mode !== "bench" && process.env.CLICK_JUDGE !== "off") ctx.judgeClick = modelClickJudge;
+    if (deps.signal) ctx.cancelled = () => deps.signal!.aborted;
     const system = doerSystem({ rules, sites, lessons, mode: req.mode, ...(typeof (vault as { owner?: unknown }).owner === "string" ? { owner: (vault as { owner?: string }).owner } : {}) });
     let report: Report | undefined;
     const finalShot = (caption: string) => sendScreenshot(ctx, caption);
@@ -118,6 +119,7 @@ export const runChore: RunChore = async (req, deps) => {
             // Live: plus the tools the toolsmith composed from these (tools/composed). Bench runs keep the fixed set.
             tools: req.mode === "bench" ? buildDoerTools(ctx, gate) : await withComposed(buildDoerTools(ctx, gate), ctx),
             stopWhen: [stepCountIs(maxSteps(req.mode)), () => ctx.finished !== undefined, () => ctx.loginRefused !== undefined],
+            ...(deps.signal ? { abortSignal: deps.signal } : {}),
             onStepFinish: async (st) => {
               if (st.text) await store.recordStep({ runId: req.runId, kind: "reasoning", persona: "doer", output: st.text });
             },
@@ -126,7 +128,7 @@ export const runChore: RunChore = async (req, deps) => {
           error = e instanceof Error ? e.message : String(e);
         }
         report = await buildReport(ctx, error);
-        if (attempt >= maxAttempts(req.mode) || !shouldRetry(report, attempt, ctx.committed === true || Boolean(await store.findReceipt(req.runId)))) {
+        if (deps.signal?.aborted || attempt >= maxAttempts(req.mode) || !shouldRetry(report, attempt, ctx.committed === true || Boolean(await store.findReceipt(req.runId)))) {
           if (attempt > 1) report = { ...report, summary: `${report.summary} (after ${attempt} attempts)` };
           break;
         }
@@ -208,8 +210,10 @@ async function reportFor(ctx: DoerCtx, error?: string): Promise<Report> {
   if (ctx.loginRefused) return { ...common, status: "needs_user", summary: `The login could not be filled in (${ctx.loginRefused}). Kai needs to sign in or try again.` };
   // Cut off after an approved pay click and before the receipt was read: the money may have moved. Never a plain
   // failure, and never something to try again blindly.
-  if (ctx.committed && intent && !receipt && (error || !finished || finished.status !== "done"))
-    return { ...common, status: "needs_user", summary: `${PAID_UNVERIFIED} I pressed the final button for $${(intent.amountCents / 100).toFixed(2)} to ${intent.payee} after it was approved, but I did not get to read a confirmation${error ? ` (${error.slice(0, 160)})` : ""}. Check with ${intent.payee} or your statement before anything is paid again.${finished?.summary ? ` My notes: ${finished.summary.slice(0, 400)}` : ""}` };
+  // The final button was pressed after approval and no receipt was verified: the money may have moved. This holds
+  // however the run ended (cut off, an error, or the doer saying done), and such a run is never a plain failure.
+  if (ctx.committed && intent && ctx.receiptState !== "receipt_ok")
+    return { ...common, status: "needs_user", maybePaid: true, summary: `${PAID_UNVERIFIED} I pressed the final button for $${(intent.amountCents / 100).toFixed(2)} to ${intent.payee} after it was approved, but I could not verify a receipt${error ? ` (${error.slice(0, 160)})` : ""}. Check with ${intent.payee} or your statement before anything is paid again.${finished?.summary ? ` My notes: ${finished.summary.slice(0, 400)}` : ""}`, ...(receipt ? { payment: receipt } : {}) };
   if (error || !finished) return { ...common, status: "failed", summary: error ?? "Stopped without finishing." };
   // A chore that never proposed a payment (a booking, a form) has no receipt to verify; one that proposed or paid does.
   const unverified = finished.status === "done" && Boolean(intent || receipt);

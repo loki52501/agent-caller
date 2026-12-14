@@ -19,6 +19,19 @@ export const userChannel = (): UserChannel | undefined => (globalThis as G).__us
 
 const SECRET_FIELD = /pass(word|code)?|pin\b|cvv|cvc|card.?number|ssn|social.?security|security.?code/i;
 
+/**
+ * Does this field ask the user for a secret? A list of numbered options may mention a card or a pass ("2) United,
+ * $270 per passenger"), so only the text before the first option is checked there. Without at least two numbered
+ * options the whole label is checked, whatever the field is called.
+ */
+export function asksForSecret(question: string, field: FormField, secret: RegExp = SECRET_FIELD): boolean {
+  const label = field.label ?? "";
+  const firstOption = label.search(/(^|\s)1\s?[).:]\s/);
+  const isOptions = firstOption >= 0 && /(^|\s)2\s?[).:]\s/.test(label.slice(firstOption));
+  const checked = isOptions ? label.slice(0, firstOption) : label;
+  return secret.test(field.key === "choice" ? "" : field.key) || secret.test(checked) || secret.test(question);
+}
+
 /** The message a user sees for a form, and how to read their reply. One field may be answered with a bare line. */
 export function formMessage(question: string, fields: FormField[]): string {
   // One field: its label carries the detail (for a choice, the numbered options), so it is shown too.
@@ -51,6 +64,8 @@ export function parseFormReply(text: string, fields: FormField[]): Record<string
 export function createUserChannel(opts: {
   sendText: (userId: string, text: string) => Promise<boolean>;
   sendPhoto?: (userId: string, image: Uint8Array, caption?: string) => Promise<boolean>;
+  /** A second way to put a question to the user, such as a phone call. True when it was placed. The question stays open if either way worked. */
+  alsoAsk?: (userId: string, question: string) => Promise<boolean>;
 }) {
   const pending = new Map<string, { fields: FormField[]; settle: (r: AskResult) => void; tries: number }>();
 
@@ -63,8 +78,7 @@ export function createUserChannel(opts: {
       return { sent: false, via: "none" };
     },
     ask(userId, question, fields, timeoutMs = 5 * 60_000) {
-      // A choice between options is not a secret, even when an option mentions a card or a pass.
-      const bad = fields.find((f) => f.key !== "choice" && (SECRET_FIELD.test(f.key) || SECRET_FIELD.test(f.label)));
+      const bad = fields.find((f) => asksForSecret(question, f));
       if (bad) return Promise.resolve({ answered: false, why: "cancelled" } as AskResult);
       return new Promise<AskResult>((resolve) => {
         pending.get(userId)?.settle({ answered: false, why: "cancelled" });
@@ -76,7 +90,13 @@ export function createUserChannel(opts: {
           resolve(r);
         };
         pending.set(userId, { fields, settle, tries: 0 });
-        void opts.sendText(userId, formMessage(question, fields)).then((ok) => { if (!ok) settle({ answered: false, why: "no_channel" }); }, () => settle({ answered: false, why: "no_channel" }));
+        void (async () => {
+          const [chat, other] = await Promise.all([
+            opts.sendText(userId, formMessage(question, fields)).catch(() => false),
+            opts.alsoAsk ? opts.alsoAsk(userId, formMessage(question, fields)).catch(() => false) : Promise.resolve(false),
+          ]);
+          if (!chat && !other) settle({ answered: false, why: "no_channel" });
+        })();
       });
     },
   };

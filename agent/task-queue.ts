@@ -37,7 +37,11 @@ export function sameChore(a: string, b: string, threshold = 0.6): boolean {
   return shared / Math.min(x.size, y.size) >= threshold;
 }
 
-export function createTaskQueue<M = unknown>(opts: { maxParallel: number; run: (task: Task<M>) => Promise<void>; newId?: () => string; now?: () => number }) {
+export function createTaskQueue<M = unknown>(opts: {
+  maxParallel: number; run: (task: Task<M>) => Promise<void>; newId?: () => string; now?: () => number;
+  /** What a follow-up keeps of its parent's meta. Default: nothing, so a follow-up never settles its parent's bill. */
+  followUpMeta?: (parent: M | undefined) => M | undefined;
+}) {
   const tasks: Task<M>[] = [];
   const now = opts.now ?? Date.now;
   let n = 0;
@@ -84,12 +88,19 @@ export function createTaskQueue<M = unknown>(opts: { maxParallel: number; run: (
       target.instruction = `${target.instruction}\nAlso: ${addition}`;
       return { kind: "merged", task: target };
     }
-    const followUp: Task<M> = { id: newId(), instruction: `Following on from the chore "${target.instruction.slice(0, 200)}", which has just been done: ${addition}`, state: "queued", submittedAt: now(), meta: target.meta };
+    const followUp: Task<M> = { id: newId(), instruction: `Following on from the earlier chore "${target.instruction.slice(0, 200)}" (it may or may not have gone through: look before relying on it): ${addition}`, state: "queued", submittedAt: now(), meta: opts.followUpMeta?.(target.meta) };
     // Right behind its parent, ahead of unrelated chores that were already waiting.
     tasks.splice(tasks.indexOf(target) + 1, 0, followUp);
     pump();
     return { kind: "follow_up", task: followUp };
   }
 
-  return { submit, amend, list: () => tasks.map((t) => ({ ...t })) };
+  /** Drops every chore still waiting. Returns how many. Running ones are for the caller to stop. */
+  function cancelQueued(): number {
+    const waiting = tasks.filter((t) => t.state === "queued");
+    for (const t of waiting) tasks.splice(tasks.indexOf(t), 1);
+    return waiting.length;
+  }
+
+  return { submit, amend, cancelQueued, list: () => tasks.map((t) => ({ ...t })) };
 }

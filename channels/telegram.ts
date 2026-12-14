@@ -130,9 +130,22 @@ export function createTelegram(deps: TelegramDeps) {
         return;
       }
     }
-    const reply = await deps.onMessage({ channel: "telegram", userId, text: m.text, receivedAt: new Date(m.date * 1000).toISOString(), ref });
-    if (reply) await send(m.chat.id, reply);
+    // The talking model's turn can take minutes (helpers, a slow model). It runs off the poll loop, one turn at a time
+    // per user, so everyone else's messages, and this user's APPROVE, LOGIN and STOP replies, are still read at once.
+    const text = m.text ?? "";
+    const turn = (turns.get(userId) ?? Promise.resolve()).then(async () => {
+      const reply = await deps.onMessage({ channel: "telegram", userId, text, receivedAt: new Date(m.date * 1000).toISOString(), ref });
+      if (reply) await send(m.chat.id, reply);
+    }).catch(async (e) => {
+      console.error(`[telegram] turn for ${userId} failed: ${(e as Error).message}`);
+      await send(m.chat.id, "Something went wrong on my side. Please send that again.").catch(() => {});
+    });
+    turns.set(userId, turn);
+    void turn.finally(() => { if (turns.get(userId) === turn) turns.delete(userId); });
   }
+  const turns = new Map<string, Promise<void>>();
+  /** Resolves when every turn started so far has finished. For tests and a clean shutdown. */
+  const idle = async () => { await Promise.all([...turns.values()]); };
 
   /** One poll. Returns how many updates it handled. The offset moves past an update before it is handled, so a crash drops at most that one and never repeats it. */
   async function pollOnce(): Promise<number> {
@@ -173,5 +186,5 @@ export function createTelegram(deps: TelegramDeps) {
     return res.ok;
   };
 
-  return { pollOnce, run, sendToUser, sendPhotoToUser, sendToChat: send, deleteMessage };
+  return { pollOnce, run, idle, sendToUser, sendPhotoToUser, sendToChat: send, deleteMessage };
 }

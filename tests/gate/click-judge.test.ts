@@ -10,6 +10,12 @@ describe("what the click judge may see", () => {
     expect(judgeable("Book", { text: "Enter your card number and CVV" })).toBe(false);
     expect(judgeable("Continue", { text: "Review your order", cardFields: true })).toBe(false);
   });
+  it("never a page that names a stored way to pay, however far down", () => {
+    const filler = "Menu ".repeat(2000);
+    expect(judgeable("Subscribe", { text: `${filler} Billed $9.99/month to Visa ending 4242` })).toBe(false);
+    expect(judgeable("Subscribe", { text: "Plan $9.99 a month. Card on file •••• 4242" })).toBe(false);
+    expect(judgeable("Subscribe", { text: "Pro $19.00 USD per year. Subscriptions powered by Paddle." })).toBe(true);
+  });
   it("a step-forward label on a results page", () => {
     expect(judgeable("Book", { text: "SFO to DEL from $1,499", form: "#from | text | From" })).toBe(true);
     expect(judgeable("Select", { text: "Fares" })).toBe(true);

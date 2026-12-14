@@ -18,6 +18,8 @@ export type ToolCtx = {
   sessionId: string;
   elements: Map<string, Element>;
   finished?: { success: boolean; summary: string };
+  /** What the human approved. The page must still show exactly this when the approval is spent. */
+  approvedFor?: { payee: string; amountUsd: number };
 };
 
 const truncate = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n...[truncated]` : s);
@@ -101,13 +103,30 @@ async function labelFor(ctx: ToolCtx, ref: string): Promise<string | undefined> 
   return raw && raw !== "null" ? raw.replace(/^"|"$/g, "") : undefined;
 }
 
+/** The page's text plus the values in its fields, as the approval check reads it. */
+async function pageTextAndValues(ctx: ToolCtx): Promise<string> {
+  const r = await notte().sessions.execute(ctx.sessionId, {
+    type: "evaluate_js",
+    code: `(() => document.body.innerText + "\\n" + [...document.querySelectorAll("input,select,textarea")].map((e) => e.tagName === "SELECT" ? e.options[e.selectedIndex]?.text : e.value).join("\\n"))()`,
+  }).catch(() => undefined);
+  return String((r?.data as { markdown?: string } | undefined)?.markdown ?? "");
+}
+
 /** Block commit clicks without an approval. Fails closed: unknown targets are refused, without using up the approval. */
 async function gate(ctx: ToolCtx, ref: string, operation: string) {
   const label = await labelFor(ctx, ref);
   if (label === undefined)
     return { blocked: true, message: `No element matches "${ref}". Use an id or selector exactly as listed by observe.` };
   if (operation !== "PRESS_ENTER" && !isSensitiveLabel(label)) return undefined;
-  if (consumeApproval(ctx.runId)) return undefined;
+  // The approval is for one payee and one amount. If the form was changed after the human said yes, it is not spent.
+  if (ctx.approvedFor) {
+    const mismatch = pageMismatch(await pageTextAndValues(ctx), ctx.approvedFor.payee, ctx.approvedFor.amountUsd);
+    if (mismatch) return { blocked: true, message: `The page no longer shows what was approved (${mismatch}) Put the form back to the approved payee and amount, or call request_approval again for the new one.` };
+  }
+  if (consumeApproval(ctx.runId)) {
+    ctx.approvedFor = undefined;
+    return undefined;
+  }
   return {
     blocked: true,
     message: `"${label}" commits a payment or an irreversible change. Call request_approval first, then click it again.`,
@@ -181,6 +200,12 @@ export function buildTools(ctx: ToolCtx) {
         if (plan.target && (plan.operation === "CLICK" || plan.operation === "PRESS_ENTER")) {
           const blocked = await gate(ctx, String(plan.target), String(plan.operation));
           if (blocked) return blocked;
+        } else {
+          // No element to check. Reading, scrolling and moving between pages commit nothing; anything else (a key
+          // press, a click on a point, a form fill and submit) could, so it is refused here and must go through click.
+          const kind = String((plan.action as { type?: string } | undefined)?.type ?? "");
+          if (plan.action && !/^(goto|goto_new_tab|switch_tab|close_tab|go_back|go_forward|reload|wait|scroll_up|scroll_down|scrape|help)$/.test(kind))
+            return { blocked: true, message: `That step (${kind || "unknown"}) has no element that can be checked. Use observe, then click or fill with an id or selector.` };
         }
         if (!plan.action) return { success: false, message: plan.message ?? "Notte found nothing to do." };
         const r = await n().execute(ctx.sessionId, plan.action as never);
@@ -211,6 +236,7 @@ export function buildTools(ctx: ToolCtx) {
           if (r) r.status = "waiting_approval";
         });
         const a = await requestApproval({ runId: ctx.runId, ...input });
+        ctx.approvedFor = a.status === "approved" ? { payee: input.payee, amountUsd: input.amountUsd } : undefined;
         update((db) => {
           const r = db.runs.find((x) => x.id === ctx.runId);
           if (r) r.status = "running";

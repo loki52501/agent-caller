@@ -77,6 +77,16 @@ const intercepts: Intercept[] = [];
 // chat is used only for what a call cannot carry (a link, a picture, a form).
 type Origin = "telegram" | "voice" | "sms";
 const lastChannel = new Map<string, Origin>();
+/** A real message from the user on some channel: where they are, and a fresh start for automatic retries. */
+const heardFrom = (userId: string, origin: Origin) => {
+  lastChannel.set(userId, origin);
+  autoTries.delete(userId);
+};
+// Chores the agent restarted by itself since the user last spoke. Counted per user, with no time window to outlast.
+const autoTries = new Map<string, number>();
+// Runs the user told the agent to stop. A stopped run is never retried and never restarts itself.
+const cancelled = new Set<string>();
+const aborters = new Map<string, AbortController>();
 
 // A Telegram chat nobody owns yet. The person sends their mobile number, the agent calls that number,
 // and the call reads out a short code to type back into the chat. Only the person holding the phone
@@ -136,7 +146,7 @@ const telegram = createTelegram({
     }
     return { consumed: false };
   },
-  onMessage: (m) => (lastChannel.set(m.userId, "telegram"), converse({ userId: m.userId, channel: m.channel, text: m.text }, depsFor(m.userId))),
+  onMessage: (m) => (heardFrom(m.userId, "telegram"), converse({ userId: m.userId, channel: m.channel, text: m.text }, depsFor(m.userId))),
 });
 const say = (userId: string, text: string) => telegram.sendToUser(userId, text).catch((e) => console.error(`[agent] could not message ${userId}: ${e.message}`));
 
@@ -188,7 +198,7 @@ if (process.env.CONFIRMER === "vapi") {
           }
           return { consumed: false };
         },
-        converse: (userId, text) => (lastChannel.set(userId, "sms"), converse({ userId, channel: "sms", text }, depsFor(userId))),
+        converse: (userId, text) => (heardFrom(userId, "sms"), converse({ userId, channel: "sms", text }, depsFor(userId))),
         send: async (to, text) => void (await sendSms(sms, to, text)),
       })
     : undefined;
@@ -198,7 +208,7 @@ if (process.env.CONFIRMER === "vapi") {
     // Only a real inbound call marks the user as on the phone. A call back and a saved transcript do not.
     userForNumber: async (n) => {
       const u = await userForPhone(n);
-      if (u) lastChannel.set(u, "voice");
+      if (u) heardFrom(u, "voice");
       return u;
     },
     nameOf: async (userId) => (await contactOf(userId)).name,
@@ -270,13 +280,10 @@ const reach = createUserChannel({
     return false;
   },
   sendPhoto: (userId, image, caption) => telegram.sendPhotoToUser(userId, image, caption),
+  // A user who is on the phone is also rung with the question, and can answer it on that call. For someone with no
+  // chat at all, this call is the only way the question reaches them, and it keeps the question open.
+  alsoAsk: async (userId, question) => (lastChannel.get(userId) === "voice" && callAgent ? callAgent(userId, `I need your answer to carry on with your chore. ${question.replace(/\nReply[^\n]*$/i, "")} Tell me your choice.`) : false),
 });
-// A question from a running chore also rings the user: they can answer it on the call and it reaches the chore.
-const askInChat = reach.channel.ask.bind(reach.channel);
-reach.channel.ask = (userId, question, fields, timeoutMs) => {
-  if (lastChannel.get(userId) === "voice") void callAgent?.(userId, `I need your answer to carry on with your chore. ${question} Tell me your choice.`).catch(() => false);
-  return askInChat(userId, question, fields, timeoutMs);
-};
 setUserChannel(reach.channel);
 intercepts.push(reach.intercept);
 
@@ -338,9 +345,10 @@ async function tellResult(userId: string, text: string, origin?: Origin) {
   // Asked on a call: called back. The chat gets it only if the call cannot be placed.
   if (origin === "voice") {
     const rang = (callAgent ? await callAgent(userId, text).catch(() => false) : false) || (callBack ? await callBack(text, userId).catch(() => false) : false);
-    // A call cannot carry a link, and it cuts a long result short. Those go to the chat as well, and so does
-    // everything when the call could not be placed. A placed call may still reach voicemail: the chat copy covers that.
-    if (!rang || /https?:\/\//.test(text) || text.length > 600) await say(userId, text);
+    // The chat always gets a copy: a placed call may still ring out or reach voicemail, a call cannot carry a link,
+    // and it cuts a long result short.
+    await say(userId, text);
+    void rang;
     return;
   }
   await say(userId, text);
@@ -366,33 +374,44 @@ const billOfRun = (intent: PaymentIntent) => queues.get(intent.userId)?.list().f
 // The loop does not end when a chore does. The chore's result goes back to the talking model as an event, with all
 // its memory and tools, and it decides what happens next: report it, start the chore again another way, or ask the
 // user for the one thing that is missing. Two automatic tries per user in ten minutes, so it cannot spin.
-const autoTries = new Map<string, { n: number; at: number }>();
 const MAX_AUTO_TRIES = Number(process.env.MAX_AUTO_TRIES || 1);
-async function decideNext(userId: string, instruction: string, status: string, result: string, fallback: string, origin?: Origin): Promise<string> {
+async function decideNext(userId: string, instruction: string, report: { status: string; maybePaid?: boolean }, result: string, fallback: string, origin?: Origin): Promise<string> {
   if (process.env.ORCHESTRATE === "off") return fallback;
-  const t = autoTries.get(userId);
-  const used = t && Date.now() - t.at < 10 * 60_000 ? t.n : 0;
-  if (status === "done" || status === "refused") autoTries.delete(userId);
+  const { status } = report;
+  const used = autoTries.get(userId) ?? 0;
   // A run that pressed pay and could not confirm it is never started again by the agent: that is how a bill gets paid twice.
-  const maybePaid = result.includes(PAID_UNVERIFIED);
+  const maybePaid = report.maybePaid === true || result.includes(PAID_UNVERIFIED);
   const left = status === "done" || status === "refused" || maybePaid ? 0 : Math.max(0, MAX_AUTO_TRIES - used);
   const event = [
     "[Event from your browser agent. This is not a message from the user.]",
     `The chore "${instruction.slice(0, 400)}" ended with status ${status}.`,
     `Its report: ${result}`,
-    maybePaid ? "The payment may already have gone through. Do not start this chore again, even if the user asks, until they say they checked and it was not paid. Tell them exactly that: what was pressed, for how much, to whom, and that they should check with the seller or their statement first." :
+    maybePaid ? "The payment may already have gone through. You cannot start this chore again from here. Tell the user exactly that: what was pressed, for how much, to whom, and that they should check with the seller or their statement before anything is paid again." :
     status === "done" ? "Tell the user the result in plain words, with the key facts (what, when, how much, confirmation)." :
     status === "refused" ? "Tell the user it was stopped and nothing was paid, and why." :
     left > 0
       ? `Decide the next step yourself. If the report shows a way forward that needs nothing from the user (another site, a direct airline or seller page it named, a clearer instruction), call start_chore now with again true and a better instruction that includes what was learned, then tell the user in one sentence what you are trying next. You have ${left} automatic ${left === 1 ? "try" : "tries"} left. If only the user can supply what is missing (a login, a choice, their details, an approval), ask them for exactly that. If you cannot tell which way forward is right, give them two or three numbered options and say which you would pick.`
-      : "No automatic tries are left. Tell the user plainly what was done and what is still missing, then give them two or three numbered options for what to do next and say which you would pick.",
+      : "No automatic tries are left, so you cannot start a chore from here. Tell the user plainly what was done and what is still missing, then give them two or three numbered options for what to do next and say which you would pick.",
     origin === "telegram" ? "The user is in the Telegram chat. Everything for this chore happens there, with no phone call: a payment is approved by replying APPROVE and the passcode to the approval message in the chat. Never tell them to expect a call." : origin === "voice" ? "The user asked by phone. A payment is approved on a call with the keypad." : "",
     "Reply with the message for the user only.",
-  ].join("\n");
+  ].filter(Boolean).join("\n");
+  // The talking model gets its usual tools, except that starting or adding to a chore is refused by code once the
+  // tries are used up or the payment may have gone through. The prompt says so too, but the prompt is not the limit.
+  let started = 0;
+  const base = depsFor(userId);
+  const deps: ConverseDeps = {
+    ...base,
+    startChore: async (i, o) => {
+      if (left - started <= 0) throw new Error(maybePaid ? "Not started: the payment may already have gone through. Only the user can ask for this again, after checking." : "Not started: no automatic tries are left. Ask the user what they want to do.");
+      const r = await base.startChore(i, o);
+      started += 1;
+      autoTries.set(userId, used + started);
+      return r;
+    },
+    addToChore: async () => ({ added: "none" as const }),
+  };
   try {
-    const before = queueOf(userId).list().length;
-    const reply = (await converse({ userId, channel: "agent", text: event }, depsFor(userId))).trim();
-    if (queueOf(userId).list().length > before || /start(ed|ing)|trying|try again/i.test(reply)) autoTries.set(userId, { n: used + 1, at: Date.now() });
+    const reply = (await converse({ userId, channel: "agent", text: event }, deps)).trim();
     return reply || fallback;
   } catch (e) {
     console.error(`[agent] could not decide the next step for ${userId}: ${(e as Error).message}`);
@@ -403,6 +422,8 @@ async function decideNext(userId: string, instruction: string, status: string, r
 function makeQueue(userId: string) {
   return createTaskQueue<Meta>({
     maxParallel: MAX_PARALLEL,
+    // A follow-up answers where its parent was asked, but it is not the bill's chore: only the parent settles the bill.
+    followUpMeta: (parent) => (parent?.origin ? { origin: parent.origin } : undefined),
     newId: () => `live-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     run: async (task) => {
       const { id: runId, instruction } = task;
@@ -411,24 +432,34 @@ function makeQueue(userId: string) {
       try {
         const req = { runId, userId, instruction, workspaceDir: workspaceFor(instruction, Boolean(bill)), mode: "live" as const };
         await store.startRun(req, { channel: "agent" });
-        const report = await runChore(req, { store: watching(userId, runId), confirmer: origin === "telegram" ? chatConfirm.confirmer : confirmer });
+        const abort = new AbortController();
+        aborters.set(runId, abort);
+        const report = await runChore(req, { store: watching(userId, runId), confirmer: origin === "telegram" ? chatConfirm.confirmer : confirmer, signal: abort.signal }).finally(() => aborters.delete(runId));
         // The browser stays open for a few minutes after the chore, so a screenshot can still be asked for.
         setTimeout(() => browsers.delete(runId), Math.max(0, Number(process.env.KEEP_BROWSER_SECONDS ?? 240)) * 1000).unref();
         await store.finishRun(report);
-        // A refusal by the user closes the bill. A failure leaves it for a person to look at.
-        // "Done" with no payment means the doer found it already paid.
-        if (bill && billStore) await billStore.settleBill(bill.id, report.payment || report.status === "done" ? "paid" : report.status === "refused" ? "declined" : "failed");
+        // Paid: a receipt, or done with no payment (it was already paid). Declined: only when the user said no. A missed
+        // approval, a gate refusal or a failure is "failed", for a person to look at; it is not the user's refusal.
+        const userSaidNo = report.gate?.reasons.some((r) => /user declined/i.test(r)) === true;
+        if (bill && billStore) await billStore.settleBill(bill.id, report.payment || report.status === "done" ? "paid" : userSaidNo ? "declined" : "failed");
         const paid = report.payment ? ` Receipt ${report.payment.receiptId}: ${usd(report.payment.amountCents)} to ${report.payment.payee}.` : "";
-        await memory.remember(userId, { kind: "task", key: "current", value: `${instruction}: ${report.status}. ${report.summary}`.slice(0, 400) }).catch(() => {});
+        await memory.remember(userId, { kind: "task", key: "current", value: `${instruction}: ${cancelled.has(runId) ? "stopped by the user" : report.status}. ${report.summary}`.slice(0, 400) }).catch(() => {});
+        // The user said stop: say once what state it was left in, and decide nothing further.
+        if (cancelled.delete(runId)) {
+          await tellResult(userId, report.maybePaid ? `Stopped. ${report.summary.slice(0, 500)}` : "Stopped, as you asked. Nothing further will be done on it.", origin);
+          return;
+        }
         const lead =
           report.status === "done" ? "Your chore is finished." :
           report.status === "refused" ? "I stopped, and nothing was paid." :
           report.status === "needs_user" ? "I need something from you before I can go on." :
           "There was a problem and I stopped.";
-        await tellResult(userId, await decideNext(userId, instruction, report.status, `${report.summary.slice(0, 900)}${paid}`, `${lead} ${report.summary.slice(0, 500)}${paid}`, origin), origin);
+        await tellResult(userId, await decideNext(userId, instruction, report, `${report.summary.slice(0, 900)}${paid}`, `${lead} ${report.summary.slice(0, 500)}${paid}`, origin), origin);
       } catch (e) {
         browsers.delete(runId);
-        console.error(`[agent] run ${runId} crashed: ${(e as Error).message}`);
+        aborters.delete(runId);
+        const wasStopped = cancelled.delete(runId);
+        console.error(`[agent] run ${runId} ${wasStopped ? "was stopped" : "crashed"}: ${(e as Error).message}`);
         if (bill && billStore) await billStore.settleBill(bill.id, "failed").catch(() => {});
         await tellResult(userId, "There was a problem and the chore stopped. Nothing further was done.", origin);
       }
@@ -476,10 +507,18 @@ async function screenshot(userId: string): Promise<string> {
 
 /** Stops the user's running chores by closing their browsers. The chore then ends and reports that it was stopped. */
 async function stopChore(userId: string): Promise<string> {
-  const open = browsersOf(userId);
-  if (open.length === 0) return "Nothing is running in a browser right now.";
-  for (const b of open) await stopSession(b.sessionId).catch(() => {});
-  return `Stopped ${open.length === 1 ? "it" : `${open.length} chores`}. Nothing further will be done.`;
+  const queue = queueOf(userId);
+  const running = queue.list().filter((t) => t.state === "running");
+  const waiting = queue.cancelQueued();
+  // Marked first, so the run that ends because of this is not retried and does not restart itself.
+  for (const t of running) {
+    cancelled.add(t.id);
+    aborters.get(t.id)?.abort();
+  }
+  for (const b of browsersOf(userId)) await stopSession(b.sessionId).catch(() => {});
+  if (running.length === 0 && waiting === 0) return "Nothing is running or waiting right now.";
+  const parts = [running.length ? `${running.length === 1 ? "the chore that was running" : `${running.length} running chores`}` : "", waiting ? `${waiting} waiting ${waiting === 1 ? "chore" : "chores"}` : ""].filter(Boolean);
+  return `Stopped ${parts.join(" and ")}. Nothing further will be done on ${running.length + waiting === 1 ? "it" : "them"}, and I will not start ${running.length + waiting === 1 ? "it" : "them"} again by myself.`;
 }
 
 /** Starts a chore, queues it, or refuses a repeat. The error text is written for the talking model to act on. */
@@ -515,7 +554,7 @@ async function status(userId: string) {
 async function lookUp(userId: string, helpers: Array<{ name: string; task: string; startUrl?: string }>) {
   const runId = `live-${Date.now()}-help`;
   const req = { runId, userId, instruction: `Helpers: ${helpers.map((h) => `${h.name}: ${h.task}`).join(" | ")}`.slice(0, 600), workspaceDir: webWorkspace, mode: "live" as const };
-  await store.startRun(req, { channel: "agent" });
+  await store.startRun(req, { channel: "helpers" });
   const parent = { req, sessionId: "", store, elements: new Map(), vault: { sites: {} }, mask: emptyMask(), siteUrls: {} } as unknown as DoerCtx;
   const reports = await runLookupHelpers(parent, helpers).catch((e: Error) => [{ name: "helpers", answer: `The helpers failed: ${e.message}`, steps: 0, ok: false }]);
   await store.finishRun({ runId, status: reports.some((r) => r.ok) ? "done" : "failed", summary: reports.map((r) => `${r.name}: ${r.answer}`).join(" | ").slice(0, 900), ruleChecks: [] } as never).catch(() => {});
@@ -555,13 +594,17 @@ async function lookForDueBills() {
   if (!billStore) return;
   for (const bill of await dueBills()) {
     if (!(await billStore.claimBill(bill.id))) continue;
-    console.log(`[agent] bill due ${bill.dueDate} for ${bill.userId}: ${bill.payee} ${usd(bill.amountCents)}, starting the chore`);
+    const instruction = `Pay my ${bill.payee} bill of ${usd(bill.amountCents)}, due ${bill.dueDate}. ${process.env.BILL_INSTRUCTION_HINT ?? ""}`.trim();
+    const r = queueOf(bill.userId).submit(instruction, { meta: { bill } });
+    if (r.kind === "duplicate") {
+      // The user already asked for this one. That chore now carries the bill, so its result settles it; the bill
+      // stays claimed, so it is not announced again and the watcher does not start a second payment.
+      r.of.meta = { ...r.of.meta, bill };
+      console.log(`[agent] bill ${bill.id} for ${bill.userId} is covered by a chore already under way`);
+      continue;
+    }
+    console.log(`[agent] bill due ${bill.dueDate} for ${bill.userId}: ${bill.payee} ${usd(bill.amountCents)}, chore ${r.kind}`);
     await say(bill.userId, `Your ${bill.payee} bill of ${usd(bill.amountCents)} is due on ${spokenDate(bill.dueDate)}. I am getting it ready and will ask you to approve the payment.`);
-    await startChore(bill.userId, `Pay my ${bill.payee} bill of ${usd(bill.amountCents)}, due ${bill.dueDate}. ${process.env.BILL_INSTRUCTION_HINT ?? ""}`.trim(), { bill }).catch(async (e) => {
-      // A match with a chore the user already started: that chore covers this bill.
-      console.error(`[agent] bill chore not started: ${e.message.slice(0, 120)}`);
-      await billStore.settleBill(bill.id, "open");
-    });
   }
 }
 if (billStore && process.env.BILL_WATCH !== "off") {

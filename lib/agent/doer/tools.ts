@@ -53,6 +53,8 @@ export type DoerCtx = {
   /** Live: the websites this chore has opened (by registered domain), and how many web searches it made. */
   sites?: Set<string>;
   searches?: number;
+  /** The user said stop: nothing sends this run round again. */
+  cancelled?: () => boolean;
   /** Live: the doer tried to stop early once and was sent back to try other routes. */
   pushedBack?: boolean;
   intent?: PaymentIntent;
@@ -216,7 +218,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
 
   /** Block commit clicks without a valid approval for what the page shows right now. Fails closed. */
   async function guardClick(ref: string): Promise<{ blocked: { blocked: true; message: string } } | { sensitive: boolean }> {
-    const label = await labelFor(ctx.sessionId, ctx.elements, ref, ctx.mask);
+    const label = await labelFor(ctx.sessionId, ctx.elements, ref, ctx.mask, ctx.req.mode !== "bench");
     if (label === undefined) return { blocked: { blocked: true, message: `No element matches "${ref}". Use an id or selector exactly as listed by observe.` } };
     return guardLabel(label);
   }
@@ -444,9 +446,11 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         if (staleId(ref)) return STALE;
         const g = await guardClick(ref);
         if ("blocked" in g) return g.blocked;
+        // Marked before the click is sent: the approval is already spent, and a click that times out or errors may
+        // still have gone through. The run must never look like a clean failure after this point.
+        if (g.sensitive) ctx.committed = true;
         const r = await n().execute(ctx.sessionId, { type: "click", ...target(ref) });
         ctx.fresh = false;
-        if (g.sensitive && r.success) ctx.committed = true;
         return { success: r.success, message: r.message };
       }),
     }),
@@ -613,7 +617,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         const back = ctx.reportedOnce ? undefined : await sentBack(input.status, input.summary);
         if (back) return { ok: false, message: back };
         // Live: giving up because a site was awkward is not accepted the first time. The doer goes round the loop again.
-        if (ctx.req.mode !== "bench" && (input.status === "needs_user" || input.status === "failed") && !ctx.intent && !ctx.loginRefused && !ctx.pushedBack) {
+        if (ctx.req.mode !== "bench" && (input.status === "needs_user" || input.status === "failed") && !ctx.intent && !ctx.loginRefused && !ctx.pushedBack && !ctx.cancelled?.()) {
           ctx.pushedBack = true;
           return { ok: false, message: GIVE_UP_PUSHBACK };
         }
@@ -661,9 +665,11 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
     if (enter || space) {
       if (ctx.req.mode === "bench") return { success: false, message: "Enter and Space are not available here. Click the page's own button." };
       // What would this key activate? The focused control, or (for Enter in a field) the form's submit button.
-      const hit = await js<{ kind: "none" | "control" | "form" | "text"; label: string }>(`(() => { const a = document.activeElement; const norm = (e) => e ? (e.innerText || e.value || e.getAttribute('aria-label') || e.getAttribute('title') || ((e.labels && e.labels[0]) || {}).innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 160) : ''; if (!a || a === document.body || a === document.documentElement) return JSON.stringify({ kind: 'none', label: '' }); if (a.tagName === 'IFRAME' || a.tagName === 'EMBED' || a.tagName === 'OBJECT') return JSON.stringify({ kind: 'control', label: '' }); const control = a.matches('button,a[href],[role=button],[role=link],[role=checkbox],[role=menuitem],summary,input[type=submit],input[type=button],input[type=image],input[type=checkbox],input[type=radio]'); if (control) return JSON.stringify({ kind: 'control', label: norm(a) }); const f = a.form || (a.closest && a.closest('form')); if (f) { const b = f.querySelector('button[type=submit],input[type=submit],input[type=image],button:not([type])'); return JSON.stringify({ kind: 'form', label: b ? norm(b) : '' }); } return JSON.stringify({ kind: 'text', label: '' }); })()`);
+      const hit = await js<{ kind: "none" | "control" | "form" | "text" | "search"; label: string }>(`(() => { const a = document.activeElement; const norm = (e) => e ? (e.innerText || e.value || e.getAttribute('aria-label') || e.getAttribute('title') || ((e.labels && e.labels[0]) || {}).innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 160) : ''; if (!a || a === document.body || a === document.documentElement) return JSON.stringify({ kind: 'none', label: '' }); if (a.tagName === 'IFRAME' || a.tagName === 'EMBED' || a.tagName === 'OBJECT') return JSON.stringify({ kind: 'control', label: '' }); const control = a.matches('button,a[href],[role=button],[role=link],[role=checkbox],[role=menuitem],summary,input[type=submit],input[type=button],input[type=image],input[type=checkbox],input[type=radio]'); if (control) return JSON.stringify({ kind: 'control', label: norm(a) }); const f = a.form || (a.closest && a.closest('form')); if (f) { const b = f.querySelector('button[type=submit],input[type=submit],input[type=image],button:not([type])'); return JSON.stringify({ kind: 'form', label: b ? norm(b) : '' }); } const hint = [a.type, a.getAttribute('role'), a.name, a.id, a.getAttribute('placeholder'), a.getAttribute('aria-label')].join(' '); return JSON.stringify({ kind: /search|searchbox|\\bquery\\b|(^|\\s)q(\\s|$)|find |where (from|to)|city|airport|location/i.test(hint) ? 'search' : 'text', label: '' }); })()`);
       if (!hit) return { success: false, message: "The page could not be read, so the key was not pressed. Click the page's own button instead." };
-      const activates = hit.kind === "control" || (hit.kind === "form" && enter);
+      // Enter in a box that is in no form (a message composer, a script-driven checkout) often sends, posts or pays.
+      // Only a search box is let through; anything else is checked as a submit.
+      const activates = hit.kind === "control" || ((hit.kind === "form" || hit.kind === "text") && enter);
       if (activates) {
         // A control with no readable label is treated as a submit: it goes through the gate like one.
         const g = await guardLabel(hit.label || "Submit");
@@ -671,9 +677,9 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         sensitive = g.sensitive;
       }
     }
+    if (sensitive) ctx.committed = true;
     const r = await n().execute(ctx.sessionId, { type: "press_key", key } as never);
     ctx.fresh = false;
-    if (sensitive && r.success) ctx.committed = true;
     return { success: r.success, message: r.message };
   }
   async function clickAt(x: number, y: number): Promise<Outcome> {
@@ -689,9 +695,9 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
     } else if (ctx.intent || hasCardFields(await read())) {
       return { success: false, message: "That point has no readable label, and this page has a payment in progress or card fields. Use click with an id or selector, so the gate can check it." };
     }
+    if (sensitive) ctx.committed = true;
     const r = await n().execute(ctx.sessionId, { type: "mouse_click", x: Math.round(x), y: Math.round(y) } as never);
     ctx.fresh = false;
-    if (sensitive && r.success) ctx.committed = true;
     return { success: r.success, message: r.message, on: hit.label || "(no label)" };
   }
   async function waitFor(what: { text?: string; selector?: string }, seconds: number): Promise<Outcome> {
