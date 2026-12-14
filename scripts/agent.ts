@@ -65,6 +65,9 @@ const webWorkspace = process.env.WEB_WORKSPACE || "demo/web";
 const workspaceFor = (instruction: string, isBill: boolean) =>
   isBill || /\bparabank\b|\b(electric|electricity|water|gas|power|utility|rent)\b.*\bbill\b|\bbill pay\b|\bpay (my|the) .*bill\b/i.test(instruction) ? billWorkspace : webWorkspace;
 
+// Only this long-running process keeps a finished chore's browser open; one-off scripts close it at once.
+process.env.KEEP_BROWSER_SECONDS ??= "240";
+
 const intercepts: Intercept[] = [];
 
 // A Telegram chat nobody owns yet. The person sends their mobile number, the agent calls that number,
@@ -317,7 +320,8 @@ function makeQueue(userId: string) {
         const req = { runId, userId, instruction, workspaceDir: workspaceFor(instruction, Boolean(bill)), mode: "live" as const };
         await store.startRun(req, { channel: "agent" });
         const report = await runChore(req, { store: watching(userId, runId), confirmer });
-        browsers.delete(runId);
+        // The browser stays open for a few minutes after the chore, so a screenshot can still be asked for.
+        setTimeout(() => browsers.delete(runId), Math.max(0, Number(process.env.KEEP_BROWSER_SECONDS ?? 240)) * 1000).unref();
         await store.finishRun(report);
         // A refusal by the user closes the bill. A failure leaves it for a person to look at.
         // "Done" with no payment means the doer found it already paid.

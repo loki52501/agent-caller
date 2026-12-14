@@ -28,6 +28,23 @@ import { buildDoerTools, type DoerCtx, type Vault } from "./tools";
 const MAX_STEPS = 100;
 const APPROVED: GateDecision["state"][] = ["approved", "submitted", "receipt_ok", "receipt_mismatch"];
 
+const keepOpenMs = () => Math.max(0, Number(process.env.KEEP_BROWSER_SECONDS ?? 0)) * 1000; // off unless the long-running agent turns it on
+const lingering = new Map<string, { userId: string; timer: ReturnType<typeof setTimeout> }>();
+function linger(userId: string, sessionId: string) {
+  const timer = setTimeout(() => { lingering.delete(sessionId); void stopSession(sessionId); }, keepOpenMs());
+  timer.unref?.();
+  lingering.set(sessionId, { userId, timer });
+}
+/** Closes the browsers a user's finished chores left open. Resolves once their sign-ins are saved. */
+export async function closeLingering(userId: string): Promise<void> {
+  for (const [sessionId, l] of [...lingering]) {
+    if (l.userId !== userId) continue;
+    clearTimeout(l.timer);
+    lingering.delete(sessionId);
+    await stopSession(sessionId);
+  }
+}
+
 export const runChore: RunChore = async (req, deps) => {
   initTracing();
   const attemptSteps: Step[] = [];
@@ -43,8 +60,9 @@ export const runChore: RunChore = async (req, deps) => {
 
   return observe({ name: "chore.doer", type: "agent", userId: req.userId, sessionId: req.runId }, async () => {
     // persist: true so cookies from this run's logins are saved for the next one (docs: persist refreshes the saved login).
+    if (live) await closeLingering(req.userId);
     const s = await notte().sessions.start({
-      viewport_width: 1280, viewport_height: 800, idle_timeout_minutes: 5, max_duration_minutes: 20, tags: { purpose: "doer" },
+      viewport_width: 1280, viewport_height: 800, idle_timeout_minutes: live ? 10 : 5, max_duration_minutes: live ? 30 : 20, tags: { purpose: "doer" },
       // A live run may hand the user the page to type their own card; a saved replay would keep it. Live View still works.
       record_session: req.mode === "bench",
       // Real sites only: the benchmark world is a test site behind a tunnel and needs no bot handling.
@@ -118,7 +136,11 @@ export const runChore: RunChore = async (req, deps) => {
       // Live: the browser closes now, so send the user a last picture of where the chore ended.
       if (req.mode !== "bench" && process.env.FINAL_SCREENSHOT !== "off" && finalShot)
         await finalShot(`Where I finished: ${(report?.summary ?? "the chore stopped early").slice(0, 150)}`).catch(() => undefined);
-      await stopSession(sessionId);
+      // Live: keep the browser open for a few minutes after the chore, so the user can still look at it or ask for a
+      // picture. It closes on the timer, or as soon as the same user starts another chore (closing is what saves the
+      // sign-ins to their profile, so the next browser must not open before this one has closed).
+      if (live && keepOpenMs() > 0) linger(req.userId, sessionId);
+      else await stopSession(sessionId);
       await flushTraces();
     }
     return report!;
