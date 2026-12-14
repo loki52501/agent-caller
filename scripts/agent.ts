@@ -309,6 +309,39 @@ const queues = new Map<string, ReturnType<typeof makeQueue>>();
 const queueOf = (userId: string) => queues.get(userId) ?? queues.set(userId, makeQueue(userId)).get(userId)!;
 const billOfRun = (intent: PaymentIntent) => queues.get(intent.userId)?.list().find((t) => t.id === intent.runId)?.meta?.bill;
 
+// The loop does not end when a chore does. The chore's result goes back to the talking model as an event, with all
+// its memory and tools, and it decides what happens next: report it, start the chore again another way, or ask the
+// user for the one thing that is missing. Two automatic tries per user in ten minutes, so it cannot spin.
+const autoTries = new Map<string, { n: number; at: number }>();
+const MAX_AUTO_TRIES = Number(process.env.MAX_AUTO_TRIES || 2);
+async function decideNext(userId: string, instruction: string, status: string, result: string, fallback: string): Promise<string> {
+  if (process.env.ORCHESTRATE === "off") return fallback;
+  const t = autoTries.get(userId);
+  const used = t && Date.now() - t.at < 10 * 60_000 ? t.n : 0;
+  if (status === "done" || status === "refused") autoTries.delete(userId);
+  const left = status === "done" || status === "refused" ? 0 : Math.max(0, MAX_AUTO_TRIES - used);
+  const event = [
+    "[Event from your browser agent. This is not a message from the user.]",
+    `The chore "${instruction.slice(0, 400)}" ended with status ${status}.`,
+    `Its report: ${result}`,
+    status === "done" ? "Tell the user the result in plain words, with the key facts (what, when, how much, confirmation)." :
+    status === "refused" ? "Tell the user it was stopped and nothing was paid, and why." :
+    left > 0
+      ? `Decide the next step yourself. If the report shows a way forward that needs nothing from the user (another site, a direct airline or seller page it named, a clearer instruction), call start_chore now with again true and a better instruction that includes what was learned, then tell the user in one sentence what you are trying next. You have ${left} automatic ${left === 1 ? "try" : "tries"} left. If only the user can supply what is missing (a login, a choice, their details, an approval), ask them for exactly that.`
+      : "No automatic tries are left. Tell the user plainly what was done, what is still missing, and what you need from them.",
+    "Reply with the message for the user only.",
+  ].join("\n");
+  try {
+    const before = queueOf(userId).list().length;
+    const reply = (await converse({ userId, channel: "agent", text: event }, depsFor(userId))).trim();
+    if (queueOf(userId).list().length > before || /start(ed|ing)|trying|try again/i.test(reply)) autoTries.set(userId, { n: used + 1, at: Date.now() });
+    return reply || fallback;
+  } catch (e) {
+    console.error(`[agent] could not decide the next step for ${userId}: ${(e as Error).message}`);
+    return fallback;
+  }
+}
+
 function makeQueue(userId: string) {
   return createTaskQueue<Meta>({
     maxParallel: MAX_PARALLEL,
@@ -333,7 +366,7 @@ function makeQueue(userId: string) {
           report.status === "refused" ? "I stopped, and nothing was paid." :
           report.status === "needs_user" ? "I need something from you before I can go on." :
           "There was a problem and I stopped.";
-        await tellResult(userId, `${lead} ${report.summary.slice(0, 500)}${paid}`);
+        await tellResult(userId, await decideNext(userId, instruction, report.status, `${report.summary.slice(0, 900)}${paid}`, `${lead} ${report.summary.slice(0, 500)}${paid}`));
       } catch (e) {
         browsers.delete(runId);
         console.error(`[agent] run ${runId} crashed: ${(e as Error).message}`);
