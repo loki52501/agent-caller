@@ -113,7 +113,7 @@ export const runChore: RunChore = async (req, deps) => {
             system,
             // Every step sees the notes so far (browser-use and Magentic-One re-show the plan and facts each step),
             // and a warning when the step budget is nearly spent.
-            prepareStep: ({ stepNumber }) => ({ system: system + stepContext(ctx.notes, stepNumber, maxSteps(req.mode)) }),
+            prepareStep: ({ stepNumber }) => ({ system: system + (req.mode === "bench" ? "" : `\n\nToday is ${new Date().toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric", timeZone: "America/Los_Angeles" })} (Pacific). A date with no year means the next time that date comes.`) + stepContext(ctx.notes, stepNumber, maxSteps(req.mode)) }),
             prompt,
             // Live: plus the tools the toolsmith composed from these (tools/composed). Bench runs keep the fixed set.
             tools: req.mode === "bench" ? buildDoerTools(ctx, gate) : await withComposed(buildDoerTools(ctx, gate), ctx),

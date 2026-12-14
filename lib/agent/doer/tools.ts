@@ -47,6 +47,9 @@ export type DoerCtx = {
   loginRefused?: string;
   /** Live: the model that tells a step-forward click from one that finalizes something. Unset: the word list alone decides. */
   judgeClick?: ClickJudge;
+  /** Live: the websites this chore has opened (by registered domain), and how many web searches it made. */
+  sites?: Set<string>;
+  searches?: number;
   /** Live: the doer tried to stop early once and was sent back to try other routes. */
   pushedBack?: boolean;
   intent?: PaymentIntent;
@@ -113,6 +116,10 @@ export function unaskedExtras(extras: string[] | undefined, instruction: string)
   });
 }
 
+/** Live budgets, so a chore cannot keep searching: different websites opened, and web searches made. */
+const MAX_SITES = Math.max(1, Number(process.env.DOER_MAX_SITES || 5));
+const MAX_SEARCHES = Math.max(1, Number(process.env.DOER_MAX_SEARCHES || 3));
+
 const GIVE_UP_PUSHBACK = "Not accepted yet: the chore is not finished. If the only thing missing is something the user alone can give (a login, a choice between options, their details, an approval), call finish again with needs_user and say exactly what you need. Otherwise keep going: a site that was awkward is not a reason to stop. Try another route now: a composed tool that fits (for flights, find_flights), the provider's own site from web_search results, or another search site. Read the page after each action and carry on until the chore is done or the gate decides.";
 
 export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
@@ -169,6 +176,23 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
     } catch {
       return [];
     }
+  }
+
+  /** Live: a chore may open at most MAX_SITES different websites. Returns the refusal, or undefined when the page may open. */
+  function siteLimit(url: string): string | undefined {
+    if (ctx.req.mode === "bench") return undefined;
+    let host: string;
+    try {
+      host = new URL(siteUrl(url)).hostname.replace(/^www\./, "").split(".").slice(-2).join(".");
+    } catch {
+      return undefined;
+    }
+    const seen = (ctx.sites ??= new Set<string>());
+    if (seen.has(host)) return undefined;
+    if (seen.size >= MAX_SITES)
+      return `Site limit reached: this chore has already opened ${MAX_SITES} different websites (${[...seen].join(", ")}). Do not open another. Decide with what these showed: carry on with the best one, give the user the options with ask_user, or finish and say what is missing.`;
+    seen.add(host);
+    return undefined;
   }
 
   /** Block commit clicks without a valid approval for what the page shows right now. Fails closed. */
@@ -301,7 +325,12 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
           web_search: tool({
             description: "Search the public web. Returns up to 6 results with title, url and a short excerpt. Read only. Open a promising url with goto to look closer.",
             inputSchema: z.object({ query: z.string().min(2) }),
-            execute: step("web_search", async ({ query }: { query: string }) => ({ results: await parallelSearch(query, searchKey()!, ctx.searchFetch) })),
+            execute: step("web_search", async ({ query }: { query: string }) => {
+              ctx.searches = (ctx.searches ?? 0) + 1;
+              if (ctx.req.mode !== "bench" && ctx.searches > MAX_SEARCHES)
+                return { results: [], message: `Search limit reached (${MAX_SEARCHES} searches in one chore). Do not search again. Work with the pages you already have, then finish or ask the user to choose.` };
+              return { results: await parallelSearch(query, searchKey()!, ctx.searchFetch) };
+            }),
           }),
         }
       : {}),
@@ -310,6 +339,8 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
       description: "Navigate the browser to a URL (one listed in SITES.md, or any public site when SITES.md allows it).",
       inputSchema: z.object({ url: z.string().url() }),
       execute: step("goto", async ({ url }: { url: string }) => {
+        const over = siteLimit(url);
+        if (over) return { success: false, message: over };
         const r = await n().execute(ctx.sessionId, { type: "goto", url: siteUrl(url) });
         ctx.fresh = false;
         return { success: r.success, message: r.message };
