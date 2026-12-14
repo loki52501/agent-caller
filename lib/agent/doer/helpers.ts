@@ -12,7 +12,7 @@ import type { DoerCtx } from "./tools";
 
 export const MAX_HELPERS = 4;
 const HELPER_STEPS = Math.max(4, Number(process.env.HELPER_MAX_STEPS || 12));
-const ALLOWED = ["observe", "goto", "click", "fill", "select", "find_seats", "find_pages", "web_search"] as const;
+const ALLOWED = ["observe", "goto", "click", "fill", "select", "scroll", "press", "back", "click_at", "wait_for", "pick_date", "act", "reinforce", "find_seats", "find_pages", "web_search"] as const;
 
 export type HelperTask = { name: string; task: string; startUrl?: string };
 export type HelperReport = { name: string; answer: string; pageUrl?: string; steps: number; ok: boolean };

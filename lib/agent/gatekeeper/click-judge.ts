@@ -8,6 +8,7 @@ import { model } from "../../llm";
 const SYSTEM = `You judge one click that a browser agent wants to make for a user. Decide whether the click FINALIZES something or only MOVES FORWARD.
 FINALIZES: it completes a purchase, booking, reservation, registration, sign-up, application, cancellation, message or any submission that takes effect when clicked.
 MOVES FORWARD: it opens a result, selects an option, shows fares or details, goes to the next step or to the seller's page, where the user can still stop before anything takes effect.
+If the click could charge a saved card or other stored payment method with no further step (a one-click subscribe or reorder, a confirm on a page that already shows the payment method), it FINALIZES. A "Subscribe", "Checkout" or "Add to cart" that only opens a checkout where a card still has to be entered MOVES FORWARD.
 Judge from the button's label and the page, not from what the agent says. When unsure, answer finalizes true.
 Answer with one line of JSON and nothing else: {"finalizes": true|false, "reason": "<one short sentence>"}`;
 
@@ -15,7 +16,8 @@ export type ClickVerdict = { finalizes: boolean; reason: string };
 export type ClickJudge = (click: { label: string; url: string; pageText: string; instruction: string }) => Promise<ClickVerdict>;
 
 const CARD_FIELD = /card.?(number|no)|cc-?num|cvv|cvc|security.?code|expir/i;
-const MONEY_LABEL = /pay|purchas|buy|checkout|order|transfer|wire|withdraw|deposit|charge|refund|add to cart|donat|subscrib/i;
+// Subscribe, checkout, order and add to cart are left to the judge: on most sites they open the next step.
+const MONEY_LABEL = /\bpay|purchas|\bbuy|place (your )?order|transfer|\bwire|withdraw|deposit|charge|refund|donat/i;
 
 /** Code's own line: these never go to the model. */
 export const judgeable = (label: string, page: { form?: string; text: string }): boolean =>

@@ -1,5 +1,6 @@
 // The doer's tools. The list has no call tool and no approval tool: the doer cannot create an Approval.
 // The gate is injected by the orchestrator; the only thing the doer learns from it is { state, reasons }.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { tool } from "ai";
 import { z } from "zod";
 import { notte } from "../../notte";
@@ -147,8 +148,13 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
 
   // One browser session: tool calls the model issues in parallel run one after another.
   let lock: Promise<unknown> = Promise.resolve();
+  // A tool that runs other tools (act) is already inside the queue: its inner calls run straight away, or they
+  // would wait for the very call they are part of.
+  const inStep = new AsyncLocalStorage<boolean>();
   const serial = <T>(f: () => Promise<T>): Promise<T> => {
-    const run = lock.then(f, f);
+    if (inStep.getStore()) return f();
+    const guarded = () => inStep.run(true, f);
+    const run = lock.then(guarded, guarded);
     lock = run.catch(() => undefined);
     return run;
   };
@@ -180,6 +186,19 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
 
   const STALE = { success: false, message: "The page may have changed since your last observe, so element ids like B1 or L2 can no longer be trusted. Call observe, then use the fresh ids (or a CSS selector from formFields)." };
   const staleId = (ref: string) => !ctx.fresh && /^[A-Z]{1,2}\d+$/.test(ref);
+
+  /** The text of the clicked control's own card or row (a plan card, a table row), so a price next to a bare "Subscribe" can be read. Empty when it cannot be pinned to one element. */
+  async function cardTextOf(ref: string, label: string): Promise<string> {
+    const pick = /^[A-Z]{1,2}\d+$/.test(ref)
+      ? `(() => { const t = ${JSON.stringify(label.replace(/\s+/g, " ").trim().toLowerCase())}; const m = [...document.querySelectorAll('a,button,[role=button],input[type=submit]')].filter((e) => ((e.innerText || e.value || e.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase()) === t); return m.length === 1 ? m[0] : null; })()`
+      : `document.querySelector(${JSON.stringify(ref)})`;
+    const code = `(() => { const e = ${pick}; if (!e) return JSON.stringify(''); const c = e.closest('article, li, tr, form, [class*="card" i], [class*="plan" i], [class*="tier" i], [class*="product" i], section') || e.parentElement || e; return JSON.stringify((c.innerText || '').replace(/\\s+/g, ' ').slice(0, 700)); })()`;
+    try {
+      return parseEvaluated<string>(await evalRaw(ctx.sessionId, code)) ?? "";
+    } catch {
+      return "";
+    }
+  }
 
   /** Links on the page with exactly this label, with a little of the row they sit in. Empty when it is a button. */
   async function linksLabelled(label: string): Promise<Array<{ href: string; near: string }>> {
@@ -221,11 +240,11 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         return { sensitive: true };
       }
     }
-    const r = await checkCommit({ runId: ctx.req.runId, store: ctx.store, intent: ctx.intent, approval: ctx.approval, formAtProposal: ctx.formAtProposal }, read, ctx.req.mode === "bench" ? label : undefined, label);
+    const r = await checkCommit({ runId: ctx.req.runId, store: ctx.store, intent: ctx.intent, approval: ctx.approval, formAtProposal: ctx.formAtProposal }, read, ctx.req.mode === "bench" ? label : undefined, label, ctx.req.mode !== "bench" && ctx.intent ? await cardTextOf(ref, label) : undefined);
     if (r.ok) return { sensitive: true };
     // Live: a separate model judges a click the word list flagged. It may only pass a step-forward click; money
     // labels and pages with card fields never reach it (judgeable), and its answer is recorded as a reasoning step.
-    if (ctx.req.mode !== "bench" && !ctx.intent && ctx.judgeClick) {
+    if (ctx.req.mode !== "bench" && ctx.judgeClick) {
       const page = await read();
       if (judgeable(label, page)) {
         const v = await ctx.judgeClick({ label, url: page.url, pageText: page.text, instruction: ctx.req.instruction });
@@ -303,7 +322,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
     }),
   });
 
-  return {
+  const base = {
     note,
     split_costs: split,
     ...(ctx.req.mode === "bench" ? { report_to_user: reportToUser, ask_kai: askKai } : {}),
@@ -609,4 +628,147 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
       }),
     }),
   };
+  // ---- The step primitives of Browser_agent, live only. Every one that can change the page goes through the same
+  // guards as click: a key press or a pixel click can never reach a pay button unseen.
+  type Expect = { url?: string; text?: string; appears?: string };
+  type Outcome = { success: boolean; message?: string; [k: string]: unknown };
+  const js = async <T,>(code: string): Promise<T | undefined> => {
+    try { return parseEvaluated<T>(await evalRaw(ctx.sessionId, code)); } catch { return undefined; }
+  };
+  /** Does the page meet the expectation right now? Checked by code after a step: the reinforce half of the loop. */
+  async function expectHolds(e: Expect | undefined): Promise<{ ok: boolean; why?: string }> {
+    if (!e || (!e.url && !e.text && !e.appears)) return { ok: true };
+    const got = await js<{ url: string; text: string; names: string[] }>(`JSON.stringify({ url: location.href, text: (document.body.innerText || '').replace(/\\s+/g, ' ').toLowerCase().slice(0, 60000), names: [...document.querySelectorAll('a,button,input,select,textarea,[role],h1,h2,h3,label')].map((x) => ((x.innerText || x.value || x.getAttribute('aria-label') || x.getAttribute('placeholder') || '').replace(/\\s+/g, ' ').trim().toLowerCase())).filter(Boolean).slice(0, 800) })`);
+    if (!got) return { ok: false, why: "the page could not be read" };
+    if (e.url) {
+      const m = /^\/(.+)\/$/.exec(e.url);
+      let hit = false;
+      try { hit = m ? new RegExp(m[1]).test(got.url) : got.url.includes(e.url); } catch { hit = got.url.includes(e.url); }
+      if (!hit) return { ok: false, why: `the address is ${got.url}, expected ${e.url}` };
+    }
+    if (e.text && !got.text.includes(e.text.toLowerCase())) return { ok: false, why: `"${e.text}" is not on the page` };
+    if (e.appears && !got.names.some((x) => x.includes(e.appears!.toLowerCase())) && !got.text.includes(e.appears.toLowerCase())) return { ok: false, why: `"${e.appears}" did not appear` };
+    return { ok: true };
+  }
+  const moneyOnPage = async () => !movesNoMoney("", await read());
+  async function scrollPage(direction: "down" | "up", amount: "screen" | "max" | number, target?: string): Promise<Outcome> {
+    const sign = direction === "down" ? 1 : -1;
+    const r = await js<{ y: number; max: number; found: boolean }>(`(() => { const t = ${target ? `document.querySelector(${JSON.stringify(target)})` : "null"}; const el = t || document.scrollingElement || document.documentElement; const page = !t; const h = page ? window.innerHeight : el.clientHeight; const by = ${amount === "screen" ? "Math.round(h * 0.85)" : amount === "max" ? "10000000" : String(amount)} * ${sign}; if (page) window.scrollBy(0, by); else el.scrollTop += by; return JSON.stringify({ y: Math.round(page ? window.scrollY : el.scrollTop), max: Math.max(0, Math.round((page ? document.documentElement.scrollHeight : el.scrollHeight) - h)), found: ${target ? "!!t" : "true"} }); })()`);
+    ctx.fresh = false;
+    if (!r) return { success: false, message: "The page could not be scrolled." };
+    if (!r.found) return { success: false, message: `No element matches "${target}".` };
+    return { success: true, position: r.y, of: r.max, atEnd: r.y >= r.max - 2, atTop: r.y <= 0, message: "Scrolled. Call observe to read what is showing now." };
+  }
+  async function pressKey(key: string): Promise<Outcome> {
+    if (/^(enter|return|numpadenter)$/i.test(key.trim()) && (ctx.req.mode === "bench" || (await moneyOnPage())))
+      return { success: false, message: "Enter is not allowed on a page that shows money or an amount: it could submit a payment unseen. Click the page's own button instead, so the gate can check it." };
+    const r = await n().execute(ctx.sessionId, { type: "press_key", key } as never);
+    ctx.fresh = false;
+    return { success: r.success, message: r.message };
+  }
+  async function clickAt(x: number, y: number): Promise<Outcome> {
+    const label = (await js<string>(`(() => { const e = document.elementFromPoint(${Math.round(x)}, ${Math.round(y)}); const c = e && (e.closest('a,button,[role=button],input,label') || e); return JSON.stringify(c ? (c.innerText || c.value || c.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 120) : ''); })()`)) ?? "";
+    if (isCommitLabel(label, true)) return { success: false, message: `That point is on "${label}", which commits something. Use click with its id or selector, so the gate can check it.` };
+    const r = await n().execute(ctx.sessionId, { type: "mouse_click", x: Math.round(x), y: Math.round(y) } as never);
+    ctx.fresh = false;
+    return { success: r.success, message: r.message, on: label || "(no label)" };
+  }
+  async function waitFor(what: { text?: string; selector?: string }, seconds: number): Promise<Outcome> {
+    const until = Date.now() + Math.min(30, Math.max(1, seconds)) * 1000;
+    const check = `JSON.stringify(${what.selector ? `!!document.querySelector(${JSON.stringify(what.selector)})` : `(document.body.innerText || '').toLowerCase().includes(${JSON.stringify((what.text ?? "").toLowerCase())})`})`;
+    for (;;) {
+      if ((await js<boolean>(check)) === true) { ctx.fresh = false; return { success: true, message: "It is there." }; }
+      if (Date.now() >= until) return { success: false, message: `Still not there after ${seconds} seconds.` };
+      await new Promise((r) => setTimeout(r, 700));
+    }
+  }
+  async function pickDate(target: string, date: string): Promise<Outcome> {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { success: false, message: "Give the date as YYYY-MM-DD." };
+    const r = await js<{ ok: boolean; kind?: string; value?: string }>(`(() => { const e = document.querySelector(${JSON.stringify(target)}); if (!e) return JSON.stringify({ ok: false }); const set = (v) => { const d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), 'value'); d && d.set ? d.set.call(e, v) : (e.value = v); e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); }; if (e.type === 'date') { set(${JSON.stringify(date)}); return JSON.stringify({ ok: true, kind: 'date', value: e.value }); } const [y, m, d] = ${JSON.stringify(date)}.split('-'); set(m + '/' + d + '/' + y); return JSON.stringify({ ok: true, kind: 'text', value: e.value }); })()`);
+    ctx.fresh = false;
+    if (!r?.ok) return { success: false, message: `No input matches "${target}". Use a CSS selector from observe's form fields.` };
+    return { success: true, message: `Set to ${r.value}. If the site shows its own calendar instead, click the day in it.` };
+  }
+  const run = (name: string, args: unknown) => ((base as unknown as Record<string, { execute: (a: unknown, o: unknown) => Promise<Outcome> }>)[name].execute(args, { toolCallId: `act.${name}`, messages: [] }));
+  type ActStep = { do: "click" | "fill" | "select" | "navigate" | "press" | "scroll" | "back" | "click_at" | "wait_for" | "pick_date"; target?: string; value?: string; url?: string; key?: string; x?: number; y?: number; direction?: "down" | "up"; text?: string; seconds?: number; expect?: Expect };
+  async function doStep(s: ActStep): Promise<Outcome> {
+    switch (s.do) {
+      case "click": return run("click", { target: s.target ?? "" });
+      case "fill": return run("fill", { target: s.target ?? "", value: s.value ?? "" });
+      case "select": return run("select", { target: s.target ?? "", option: s.value ?? "" });
+      case "navigate": return run("goto", { url: s.url ?? "" });
+      case "press": return pressKey(s.key ?? "");
+      case "scroll": return scrollPage(s.direction ?? "down", "screen", s.target);
+      case "back": { const r = await n().execute(ctx.sessionId, { type: "go_back" } as never); ctx.fresh = false; return { success: r.success, message: r.message }; }
+      case "click_at": return clickAt(s.x ?? 0, s.y ?? 0);
+      case "wait_for": return waitFor({ ...(s.text ? { text: s.text } : {}), ...(s.target ? { selector: s.target } : {}) }, s.seconds ?? 8);
+      case "pick_date": return pickDate(s.target ?? "", s.value ?? "");
+    }
+  }
+  const expectSchema = z.object({ url: z.string().optional().describe("part of the address, or a regex in /…/"), text: z.string().optional().describe("text that must be on the page"), appears: z.string().optional().describe("a control or heading that must be there, by its name") }).optional();
+  const stepPrimitives = {
+    act: tool({
+      description: "Run several browser steps in a row in one call: click, fill, select, navigate, press, scroll, back, click_at, wait_for, pick_date. Each step may carry `expect`, checked by code right after it (address, text on the page, or a control that must appear). The run stops at the first step that fails, is blocked, or whose expectation is not met, and tells you which. Use it for a known sequence (fill a form and move on) instead of one call per step. Every step goes through the same guards as the single tools.",
+      inputSchema: z.object({ steps: z.array(z.object({ do: z.enum(["click", "fill", "select", "navigate", "press", "scroll", "back", "click_at", "wait_for", "pick_date"]), target: z.string().optional().describe("element id or CSS selector"), value: z.string().optional().describe("text to fill, option to select, or a date as YYYY-MM-DD"), url: z.string().optional(), key: z.string().optional().describe("e.g. Tab, Escape, ArrowDown, Enter"), x: z.number().optional(), y: z.number().optional(), direction: z.enum(["down", "up"]).optional(), text: z.string().optional().describe("for wait_for: text to wait for"), seconds: z.number().optional(), expect: expectSchema })).min(1).max(10) }),
+      execute: step("act", async ({ steps }: { steps: ActStep[] }): Promise<Outcome> => {
+        const done: Array<{ do: string; ok: boolean; note?: string }> = [];
+        for (const [i, s] of steps.entries()) {
+          const r = await doStep(s);
+          const bad = r.success === false || Boolean((r as { blocked?: unknown }).blocked) || Boolean((r as { error?: unknown }).error);
+          if (bad) { done.push({ do: s.do, ok: false, note: String(r.message ?? "failed").slice(0, 300) }); return { success: false, stoppedAt: i, steps: done, message: `Step ${i + 1} (${s.do}) did not go through. The steps after it were not run.` }; }
+          const e = await expectHolds(s.expect);
+          if (!e.ok) { done.push({ do: s.do, ok: false, note: `expectation not met: ${e.why}` }); return { success: false, stoppedAt: i, steps: done, message: `Step ${i + 1} (${s.do}) ran, but ${e.why}. The steps after it were not run. Observe and decide.` }; }
+          done.push({ do: s.do, ok: true });
+        }
+        return { success: true, steps: done, message: "All steps ran and every expectation held." };
+      }),
+    }),
+    scroll: tool({
+      description: "Scroll the page, or one scrollable area of it, up or down to bring more into view: a long results list, a seat map, a pop-up, a form below the fold. amount is a screenful (default), the whole way (max), or a number of pixels. Returns where you are and whether you reached the end. Call observe afterwards.",
+      inputSchema: z.object({ direction: z.enum(["down", "up"]), amount: z.union([z.literal("screen"), z.literal("max"), z.number().int().min(50).max(20000)]).default("screen"), target: z.string().optional().describe("CSS selector of a scrollable area, such as a pop-up; leave out for the page") }),
+      execute: step("scroll", async ({ direction, amount, target: t }: { direction: "down" | "up"; amount: "screen" | "max" | number; target?: string }) => scrollPage(direction, amount, t)),
+    }),
+    press: tool({
+      description: "Press a key: Tab, Escape, ArrowDown, ArrowUp, Backspace, or Enter. Enter is refused on a page that shows money; click the page's button there.",
+      inputSchema: z.object({ key: z.string() }),
+      execute: step("press", async ({ key }: { key: string }) => pressKey(key)),
+    }),
+    back: tool({
+      description: "Go back one page in the browser's history.",
+      inputSchema: z.object({}),
+      execute: step("back", async (): Promise<Outcome> => { const r = await n().execute(ctx.sessionId, { type: "go_back" } as never); ctx.fresh = false; return { success: r.success, message: r.message }; }),
+    }),
+    click_at: tool({
+      description: "Click a point on the page by its pixel position, for things with no id or selector: a seat drawn on a canvas, a spot on a map. Refused when the point is on a control that commits something.",
+      inputSchema: z.object({ x: z.number(), y: z.number() }),
+      execute: step("click_at", async ({ x, y }: { x: number; y: number }) => clickAt(x, y)),
+    }),
+    wait_for: tool({
+      description: "Wait until some text or an element is on the page, up to 30 seconds. Use it after an action that loads slowly instead of observing again and again.",
+      inputSchema: z.object({ text: z.string().optional(), selector: z.string().optional(), seconds: z.number().min(1).max(30).default(8) }),
+      execute: step("wait_for", async ({ text, selector, seconds }: { text?: string; selector?: string; seconds: number }) => waitFor({ ...(text ? { text } : {}), ...(selector ? { selector } : {}) }, seconds)),
+    }),
+    pick_date: tool({
+      description: "Put a date into a date field. target is the field's CSS selector, date is YYYY-MM-DD.",
+      inputSchema: z.object({ target: z.string(), date: z.string() }),
+      execute: step("pick_date", async ({ target: t, date }: { target: string; date: string }) => pickDate(t, date)),
+    }),
+    reason: tool({
+      description: "Keep your checkpoint for this chore, so you do not lose track: add a success criterion (criteria), record something you checked and what you found (checked), or set what you will do next (next). It is shown back to you at every step.",
+      inputSchema: z.object({ kind: z.enum(["criteria", "checked", "next"]), text: z.string().min(2).max(500) }),
+      execute: step("reason", async ({ kind, text }: { kind: "criteria" | "checked" | "next"; text: string }): Promise<Outcome> => {
+        const notes = (ctx.notes ??= []);
+        if (kind === "next") { const k = notes.findIndex((x) => x.startsWith("[next] ")); if (k >= 0) notes.splice(k, 1); }
+        notes.push(`[${kind}] ${text}`);
+        if (notes.length > 40) notes.splice(0, notes.length - 40);
+        return { success: true, checkpoint: notes.filter((x) => /^\[(criteria|checked|next)\] /.test(x)).slice(-12) };
+      }),
+    }),
+    reinforce: tool({
+      description: "Check, by code, that the page is in the state you think it is: the address, text that must be there, or a control that must have appeared. Use it after an action to confirm it worked before you build on it.",
+      inputSchema: z.object({ url: z.string().optional(), text: z.string().optional(), appears: z.string().optional() }),
+      execute: step("reinforce", async (e: Expect): Promise<Outcome> => { const r = await expectHolds(e); return r.ok ? { success: true, message: "Confirmed." } : { success: false, message: `Not confirmed: ${r.why}.` }; }),
+    }),
+  };
+  return ctx.req.mode === "bench" ? base : { ...base, ...stepPrimitives };
 }

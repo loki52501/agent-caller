@@ -68,7 +68,18 @@ export function buttonCents(button: string | undefined): number {
 }
 
 /** `button` is the clicked control's label in every mode; it states the amount on pages with no amount field. */
-export async function checkCommit(ctx: CommitCtx, read: () => Promise<PageRead>, label?: string, button?: string): Promise<CommitResult> {
+/**
+ * A button with no price on it ("Subscribe", "Place order") on a page with no amount field: the amount is taken from
+ * the text of the button's own card or row, and only when that text states exactly one price and it is the approved one.
+ * Two prices in the card, or a different one, is -1, which never matches an approval.
+ */
+export function nearCents(near: string | undefined, approvedCents: number | undefined): number {
+  if (!near || approvedCents === undefined) return -1;
+  const seen = new Set([...near.matchAll(/[$]\s?([\d,]+(?:\.\d{2})?)/g)].map((m) => parseCents(m[1])));
+  return seen.size === 1 && seen.has(approvedCents) ? approvedCents : -1;
+}
+
+export async function checkCommit(ctx: CommitCtx, read: () => Promise<PageRead>, label?: string, button?: string, near?: string): Promise<CommitResult> {
   const page = await read();
   if (label !== undefined && !ctx.intent && (confirmsWithoutMoney(label, page) || stopsCharges(label))) return { ok: true };
   if (ctx.approval && ctx.formAtProposal !== undefined && page.form !== ctx.formAtProposal)
@@ -78,6 +89,6 @@ export async function checkCommit(ctx: CommitCtx, read: () => Promise<PageRead>,
     try { return (JSON.parse(page.form ?? "[]") as [string, string][]).map(([, v]) => String(v ?? "").trim().toLowerCase()); } catch { return []; }
   };
   const payeeOnPage = !!payee && (page.text.toLowerCase().includes(payee) || formValues().includes(payee));
-  const current = { payee: payeeOnPage ? ctx.intent!.payee : "", amountCents: page.amount !== null ? parseCents(page.amount) : buttonCents(button ?? label) >= 0 ? buttonCents(button ?? label) : chosenCents(page.chosen), currency: "USD" as const };
+  const current = { payee: payeeOnPage ? ctx.intent!.payee : "", amountCents: page.amount !== null ? parseCents(page.amount) : buttonCents(button ?? label) >= 0 ? buttonCents(button ?? label) : chosenCents(page.chosen) >= 0 ? chosenCents(page.chosen) : nearCents(near, ctx.intent?.amountCents), currency: "USD" as const };
   return authorizeCommit({ runId: ctx.runId, current, approval: ctx.approval }, ctx.store);
 }
