@@ -2,6 +2,7 @@
 // steps and the model has to guess which row is the back. This runs once in the page: finds the seat elements,
 // groups them into rows by where they sit on screen, works out which side the screen is on, and returns the rows
 // from the back with the free seats and a selector to click for each. Read only.
+import { antiBot, notte, stopSession } from "../../notte";
 import { evalRaw, parseEvaluated } from "./page";
 
 export type Seat = { label: string; selector: string };
@@ -40,4 +41,39 @@ export const SEAT_MAP_JS = `(() => {
 export async function readSeatMap(sessionId: string): Promise<SeatMap> {
   const raw = await evalRaw(sessionId, SEAT_MAP_JS);
   return parseEvaluated<SeatMap>(raw) ?? { found: false, screen: "unknown", totalFree: 0, rowsFromBack: [], note: "The page could not be read." };
+}
+
+export type ShowSeats = { name: string; url: string; found: boolean; screen?: SeatMap["screen"]; totalFree?: number; backRow?: { row: string; free: number; seats: Seat[] }; rowsFromBack?: Array<{ row: string; free: number }>; note?: string };
+
+/**
+ * Seat maps of several showtimes at once. Each address opens in its own short-lived browser, all at the same time,
+ * so four showtimes take as long as one. Read only: nothing is clicked. At most MAX_PARALLEL_MAPS pages.
+ */
+export const MAX_PARALLEL_MAPS = 4;
+export async function readSeatMapsAt(pages: Array<{ name: string; url: string }>, settleMs = 4000): Promise<ShowSeats[]> {
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  return Promise.all(
+    pages.slice(0, MAX_PARALLEL_MAPS).map(async ({ name, url }): Promise<ShowSeats> => {
+      let sessionId: string | undefined;
+      try {
+        const s = await notte().sessions.start({ ...antiBot(), viewport_width: 1280, viewport_height: 800, idle_timeout_minutes: 3, max_duration_minutes: 5, tags: { purpose: "seat-map" } });
+        sessionId = s.session_id;
+        const g = await notte().sessions.execute(sessionId, { type: "goto", url });
+        if (!g.success) return { name, url, found: false, note: `The page did not open: ${String(g.message).slice(0, 120)}` };
+        await wait(settleMs);
+        let m = await readSeatMap(sessionId);
+        if (!m.found) {
+          await wait(3000); // seat maps often draw a moment after the page loads
+          m = await readSeatMap(sessionId);
+        }
+        if (!m.found) return { name, url, found: false, note: m.note ?? "No seat map on that page. It may need a ticket count or a sign-in first: open it in your own browser." };
+        const back = m.rowsFromBack.find((r) => r.free > 0);
+        return { name, url, found: true, screen: m.screen, totalFree: m.totalFree, ...(back ? { backRow: { row: back.row, free: back.free, seats: back.seats.slice(0, 4) } } : {}), rowsFromBack: m.rowsFromBack.slice(0, 4).map((r) => ({ row: r.row, free: r.free })), ...(m.note ? { note: m.note } : {}) };
+      } catch (e) {
+        return { name, url, found: false, note: `Could not read it: ${e instanceof Error ? e.message : String(e)}`.slice(0, 200) };
+      } finally {
+        if (sessionId) await stopSession(sessionId);
+      }
+    }),
+  );
 }

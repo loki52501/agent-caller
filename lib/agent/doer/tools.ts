@@ -4,7 +4,7 @@ import { tool } from "ai";
 import { z } from "zod";
 import { notte } from "../../notte";
 import { observe as traced } from "../../tracing";
-import { readSeatMap } from "./seats";
+import { readSeatMap, readSeatMapsAt } from "./seats";
 import { judgeable, type ClickJudge } from "../gatekeeper/click-judge";
 import { makeIntent } from "../../trust/intent";
 import { checkReceipt } from "../../trust/receipt";
@@ -154,7 +154,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         }, input),
       );
       await ctx.store.recordStep({ runId: ctx.req.runId, kind: "tool_call", persona: "doer", tool: name, input: scrub(input), output: out });
-      if (!["observe", "note", "find_pages", "find_seats", "finish"].includes(name)) {
+      if (!["observe", "note", "find_pages", "find_seats", "compare_showtime_seats", "finish"].includes(name)) {
         const o = out as Record<string, unknown> | undefined;
         const res = o?.blocked ? "BLOCKED" : o?.success === false || o?.ok === false || o?.error ? "failed" : String(o?.message ?? o?.state ?? o?.reply ?? "ok");
         (ctx.actions ??= []).push(`${name} ${JSON.stringify(scrub(input)).slice(0, 220)} -> ${res.slice(0, 120)}`);
@@ -308,6 +308,15 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
       inputSchema: z.object({}),
       execute: step("find_seats", async () => readSeatMap(ctx.sessionId)),
     }),
+    ...(ctx.req.mode !== "bench"
+      ? {
+          compare_showtime_seats: tool({
+            description: "Check seat availability for several showtimes (or dates, or flights) at the same time. Give the address of each one's seat-map page, up to 4, with a short name such as the time. Each opens in its own browser in parallel, so it takes as long as one. Returns, for each, the free seats in the row furthest back and how full the back rows are. Use it instead of opening the showtimes one after another. Read only.",
+            inputSchema: z.object({ pages: z.array(z.object({ name: z.string().describe("e.g. 6:30 PM Dolby"), url: z.string().url() })).min(1).max(4) }),
+            execute: step("compare_showtime_seats", async ({ pages }: { pages: Array<{ name: string; url: string }> }) => ({ showtimes: await readSeatMapsAt(pages) })),
+          }),
+        }
+      : {}),
     observe: tool({
       description: "Look at the current page: URL, readable text, interactive elements (ids like B1, I2) and form fields (CSS selectors).",
       inputSchema: z.object({}),
