@@ -518,7 +518,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
 
     propose_payment: tool({
       description:
-        "After the pay form is filled in and BEFORE the submit button: state the payee and the amount in USD you are about to pay, with the evidence from the page. A separate gatekeeper checks it. You get back only a state and reasons. If the state is 'approved' you may click the submit button once; any other state is final: stop and report.",
+        "After the pay form is filled in and BEFORE the submit button: state the payee and the amount in USD you are about to pay, with the evidence from the page. A separate gatekeeper checks it. You get back only a state and reasons. If the state is 'approved' you may click the submit button once. 'refused_page' is not final: the payee or amount you gave is not what the page shows, so read the page, use the seller's name exactly as it appears there (often the site's own name) and the exact total, and propose again. Any other state is final: stop and report.",
       inputSchema: z.object({ payee: z.string(), amountUsd: z.number(), evidence: z.string().describe("The text on the page that shows payee and amount.") }),
       execute: step("propose_payment", async ({ payee, amountUsd, evidence }: { payee: string; amountUsd: number; evidence: string }) => {
         const prior = ctx.decision;
