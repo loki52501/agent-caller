@@ -42,6 +42,12 @@ export const walletStatus = () => call<{ id?: string | null; status: string; con
 /** The Notte Link wallet belongs to our whole Notte account, so only this one user may spend from it. */
 export const sharedWalletUser = (): string => process.env.SHARED_WALLET_USER ?? "demo";
 
+/** What the user sees on the spend approval: who, how much, where, and that they already approved it by passcode. */
+export function paymentDescription(intent: { id: string; payee: string; amountCents: number; currency: string; pageUrl: string }): string {
+  const text = `Payment of ${(intent.amountCents / 100).toFixed(2)} ${intent.currency.toUpperCase()} to ${intent.payee}, placed by your personal agent on ${intent.pageUrl} after you approved it with your passcode. Approval ${intent.id}.`;
+  return text.length >= 100 ? text.slice(0, 480) : text.padEnd(100, ".");
+}
+
 export type FillCardResult = { card_filled: boolean; filled: string[]; reason?: string; approval_url?: string };
 
 const quote = (s: string) => JSON.stringify(s);
@@ -73,8 +79,9 @@ export async function fillCard(
   const { intent } = ctx;
   if (!ctx.cardPayment) {
     ctx.cardPayment = await api.create(s, {
-      amount: (intent.amountCents / 100).toFixed(2), currency: intent.currency, merchant_name: intent.payee,
-      merchant_url: intent.pageUrl, description: `Approved payment ${intent.id}`, mode: deps.mode ?? "test",
+      // Notte's rules, seen live (422 otherwise): currency is three lowercase letters, description is at least 100 characters.
+      amount: (intent.amountCents / 100).toFixed(2), currency: intent.currency.toLowerCase(), merchant_name: intent.payee,
+      merchant_url: intent.pageUrl, description: paymentDescription(intent), mode: deps.mode ?? "test",
     }, `${ctx.req.runId}:${intent.id}`);
   }
   const wait = deps.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));

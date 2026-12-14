@@ -53,7 +53,7 @@ describe("fill_card", () => {
     swapping();
     const s = setup(true, ["awaiting_approval", "ready"]);
     const r = await fillCard(s.ctx, FIELDS, { api: s.api, wait: async () => {} });
-    expect(s.created).toEqual([expect.objectContaining({ amount: "10.00", currency: "USD", merchant_name: "BayRent", mode: "test" })]);
+    expect(s.created).toEqual([expect.objectContaining({ amount: "10.00", currency: "usd", merchant_name: "BayRent", mode: "test" })]);
     expect(s.sent).toEqual(["https://link.test/approve/abc"]);
     expect(JSON.stringify(r)).not.toContain("link.test");
     expect(r).toEqual({ card_filled: true, filled: ["number", "cvv"] });
@@ -94,5 +94,14 @@ describe("the card approval link never reaches the model", () => {
     s.ctx.sendApprovalLink = undefined;
     const out = await fillCard(s.ctx, FIELDS, { api: s.api, wait: async () => {}, attempts: 2 });
     expect(JSON.stringify(out)).not.toContain("link.test");
+  });
+});
+
+import { paymentDescription } from "@/lib/agent/doer/card";
+describe("payment description", () => {
+  it("is at least the 100 characters Notte requires, and names payee and amount", () => {
+    const d = paymentDescription({ id: "i1", payee: "X", amountCents: 100, currency: "usd", pageUrl: "https://x.co" });
+    expect(d.length).toBeGreaterThanOrEqual(100);
+    expect(d).toContain("1.00 USD to X");
   });
 });
