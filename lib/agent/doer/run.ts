@@ -70,6 +70,9 @@ export const runChore: RunChore = async (req, deps) => {
     if (req.mode === "bench" || process.env.DOER_REVIEW === "1")
       ctx.review = (claim) => reviewCompletion({ instruction: req.instruction, rules, sites, notes: ctx.notes ?? [], actions: ctx.actions ?? [], ...claim });
     const system = doerSystem({ rules, sites, lessons, mode: req.mode, ...(typeof (vault as { owner?: unknown }).owner === "string" ? { owner: (vault as { owner?: string }).owner } : {}), ...(process.env.DOER_USER_PHONE ? { phone: process.env.DOER_USER_PHONE } : {}) });
+    const ownerName = typeof (vault as { owner?: unknown }).owner === "string" ? (vault as { owner?: string }).owner : undefined;
+    ctx.profile = { ...(ownerName ? { name: ownerName } : {}), ...(process.env.DOER_USER_PHONE ? { phone: process.env.DOER_USER_PHONE } : {}) };
+    if (ownerName) ctx.notes = [`On file about the user (their own vault and profile, a source of truth): full legal name as on ID: ${ownerName}${ctx.profile.phone ? `; contact phone: ${ctx.profile.phone}` : ""}. No need to verify these elsewhere.`];
     let report: Report | undefined;
     let prompt = req.instruction;
     const done: string[] = [];

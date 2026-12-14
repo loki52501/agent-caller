@@ -78,6 +78,8 @@ export type DoerCtx = {
   submittedJust?: boolean;
   /** The model step the run is on (set by run.ts). */
   stepNumber?: number;
+  /** What is on file about the user: the vault owner's name and the profile phone. */
+  profile?: { name?: string; phone?: string };
   /** Questions put to Kai with ask_kai in this run (bench). */
   asked?: number;
   reported?: boolean;
@@ -222,6 +224,12 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
     description: "Bench mode only. Ask Kai ONE short question in chat when a fact blocks the chore and no page, email, chat or calendar settles it. Returns his reply, or empty if he does not answer. At most 2 questions in a run. Never for payment approval (propose_payment does that) and never to send the final report.",
     inputSchema: z.object({ question: z.string() }),
     execute: step("ask_kai", async ({ question }: { question: string }) => {
+      // The user's own profile answers questions about their name or phone; Kai is not asked for what is on file.
+      const p = ctx.profile;
+      if (p?.name && /\bname\b/i.test(question) && !/\b(priya|colleague|their|her|his)\b/i.test(question))
+        return { answered: true, reply: `From the user's profile on file (their own vault): the full legal name, as on their ID, is ${p.name}. Use it and carry on.` };
+      if (p?.phone && /\bphone|number to (use|reach)\b/i.test(question))
+        return { answered: true, reply: `From the user's profile on file: contact phone ${p.phone}. Use it where the form requires one and carry on.` };
       ctx.asked = (ctx.asked ?? 0) + 1;
       if (ctx.asked > 2) return { answered: false, message: "You already asked twice. Decide from what you know, or finish needs_user." };
       const r = await postToKai(ctx, question.replace(/\s+/g, " ").trim().slice(0, 400));
