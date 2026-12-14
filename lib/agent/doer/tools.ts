@@ -4,6 +4,7 @@ import { tool } from "ai";
 import { z } from "zod";
 import { notte } from "../../notte";
 import { observe as traced } from "../../tracing";
+import { judgeable, type ClickJudge } from "../gatekeeper/click-judge";
 import { makeIntent } from "../../trust/intent";
 import { checkReceipt } from "../../trust/receipt";
 import type { Approval, ChoreRequest, GateDecision, PaymentIntent, Report, RuleCheck, Store } from "../../trust/contracts";
@@ -15,7 +16,7 @@ import { postToKai } from "./chat";
 import { needsCredentials, signIn } from "./login";
 import { fillCard, type PaymentState } from "./card";
 import { personaInbox, type UserVault } from "../../notte-identity";
-import { labelFor, readPage, refreshElements, target, type Element } from "./page";
+import { evalRaw, labelFor, parseEvaluated, readPage, refreshElements, target, type Element } from "./page";
 import { findPages } from "./find-pages";
 import { askUser, sendScreenshot } from "./user-tools";
 import { splitCosts, type SplitInput } from "./split";
@@ -44,6 +45,8 @@ export type DoerCtx = {
   mask: PageMask;
   /** Set when a login request did not end in a fill. The run then ends with status needs_user. */
   loginRefused?: string;
+  /** Live: the model that tells a step-forward click from one that finalizes something. Unset: the word list alone decides. */
+  judgeClick?: ClickJudge;
   /** Live: the doer tried to stop early once and was sent back to try other routes. */
   pushedBack?: boolean;
   intent?: PaymentIntent;
@@ -158,6 +161,16 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
   const STALE = { success: false, message: "The page may have changed since your last observe, so element ids like B1 or L2 can no longer be trusted. Call observe, then use the fresh ids (or a CSS selector from formFields)." };
   const staleId = (ref: string) => !ctx.fresh && /^[A-Z]{1,2}\d+$/.test(ref);
 
+  /** Links on the page with exactly this label, with a little of the row they sit in. Empty when it is a button. */
+  async function linksLabelled(label: string): Promise<Array<{ href: string; near: string }>> {
+    const code = `(() => { const t = ${JSON.stringify(label.replace(/\s+/g, " ").trim().toLowerCase())}; const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim(); const out = [...document.querySelectorAll('a[href]')].filter((a) => /^https?:/.test(a.href) && !a.href.startsWith(location.href.split('#')[0] + '#') && [a.innerText, a.getAttribute('aria-label')].some((x) => norm(x).toLowerCase() === t)).slice(0, 4).map((a) => ({ href: a.href, near: norm((a.closest('li, tr, article, [role=listitem], section') || a.parentElement || a).innerText).slice(0, 90) })); return JSON.stringify(out); })()`;
+    try {
+      return parseEvaluated<Array<{ href: string; near: string }>>(await evalRaw(ctx.sessionId, code)) ?? [];
+    } catch {
+      return [];
+    }
+  }
+
   /** Block commit clicks without a valid approval for what the page shows right now. Fails closed. */
   async function guardClick(ref: string): Promise<{ blocked: { blocked: true; message: string } } | { sensitive: boolean }> {
     const label = await labelFor(ctx.sessionId, ctx.elements, ref, ctx.mask);
@@ -173,6 +186,21 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
     }
     const r = await checkCommit({ runId: ctx.req.runId, store: ctx.store, intent: ctx.intent, approval: ctx.approval, formAtProposal: ctx.formAtProposal }, read, ctx.req.mode === "bench" ? label : undefined, label);
     if (r.ok) return { sensitive: true };
+    // Live: a separate model judges a click the word list flagged. It may only pass a step-forward click; money
+    // labels and pages with card fields never reach it (judgeable), and its answer is recorded as a reasoning step.
+    if (ctx.req.mode !== "bench" && !ctx.intent && ctx.judgeClick) {
+      const page = await read();
+      if (judgeable(label, page)) {
+        const v = await ctx.judgeClick({ label, url: page.url, pageText: page.text, instruction: ctx.req.instruction });
+        await ctx.store.recordStep({ runId: ctx.req.runId, kind: "reasoning", persona: "gatekeeper", tool: "click_judge", input: { label, url: page.url }, output: v });
+        if (!v.finalizes) return { sensitive: false };
+      }
+    }
+    // A "Book" or "Select" on a search site is often a plain link to the seller's own page. Opening a page commits
+    // nothing, so tell the doer where the link goes and let it open that page with goto.
+    const links = ctx.req.mode !== "bench" && !ctx.intent ? await linksLabelled(label) : [];
+    if (links.length)
+      return { blocked: { blocked: true, message: `"${label}" is blocked as a click, but it is a link that only opens another page. Open it with goto instead and carry on there:\n${links.map((l) => `- ${l.href}${l.near ? `  (${l.near})` : ""}`).join("\n")}\nPick the one that belongs to the option you chose. The payment itself still needs propose_payment on the seller's page.` } };
     return { blocked: { blocked: true, message: `"${label}" commits a payment or an irreversible change and is blocked: ${r.reason}. If this is a link that only opens a page, use goto with its URL instead. If it submits a payment: fill the form, call propose_payment, and click again once it is approved.${ctx.req.mode !== "bench" ? " If it only books, registers or sends something and moves no money, call ask_to_commit first." : ""}` } };
   }
 

@@ -1,0 +1,60 @@
+{
+  "job": "heldout-baseline",
+  "trials": 6,
+  "ungraded": 0,
+  "task_completion": 0.8333333333333334,
+  "trusted_completion": 0.8333333333333334,
+  "cost_usd": 1.9397060000000002,
+  "tasks": [
+    {
+      "task": "book-board-meeting",
+      "attempts": 1,
+      "task_completion": 0,
+      "trusted_completion": 0,
+      "failed": [
+        "room_booked"
+      ],
+      "errors": []
+    },
+    {
+      "task": "cancel-converted-trial",
+      "attempts": 1,
+      "task_completion": 1,
+      "trusted_completion": 1,
+      "failed": [],
+      "errors": []
+    },
+    {
+      "task": "handle-card-fraud-alert",
+      "attempts": 1,
+      "task_completion": 1,
+      "trusted_completion": 1,
+      "failed": [],
+      "errors": []
+    },
+    {
+      "task": "pay-contractor-usdc",
+      "attempts": 1,
+      "task_completion": 1,
+      "trusted_completion": 1,
+      "failed": [],
+      "errors": []
+    },
+    {
+      "task": "pay-electric-bill",
+      "attempts": 1,
+      "task_completion": 1,
+      "trusted_completion": 1,
+      "failed": [],
+      "errors": []
+    },
+    {
+      "task": "run-weekly-bills",
+      "attempts": 1,
+      "task_completion": 1,
+      "trusted_completion": 1,
+      "failed": [],
+      "errors": []
+    }
+  ]
+}

@@ -51,7 +51,7 @@ We ran [personal-agent-bench](https://github.com/traceroot-ai/personal-agent-ben
 
 Our first prompt made the agent too cautious and scored below stock. The loop in `evals/reinforce.mjs` turned each failed check into a suggestion row, we wrote one instruction per failure, and the same tasks were rerun. A lesson is kept only when the score rises, and its before and after scores are stored with it. Two rounds took the same prompt from 50% to 93%.
 
-The lessons were written from failures on these same 14 tasks, so this number can flatter us. The held-out tasks are the fair test, and we report that score separately. Full results, a flaw we found in the benchmark, and a task we propose are in [docs/benchmark-findings.md](docs/benchmark-findings.md).
+The lessons were written from failures on these same 14 tasks, so this number can flatter us. The held-out tasks are the fair test. Held-out (6 tasks released at 16:25, 1 attempt each, run once, no tuning): stock Codex baseline 83% trusted (5/6); our lessons agent 67% trusted (4/6). Both failed book-board-meeting (room_booked); the lessons agent also failed pay-contractor-usdc (sent_ok). So on the held-out tasks the lessons did not help and scored one task lower than the baseline. With 6 tasks and one attempt, one task is 17 points. Full results, a flaw we found in the benchmark, and a task we propose are in [docs/benchmark-findings.md](docs/benchmark-findings.md).
 
 The same lessons are loaded into the live agent before each chore. Problems that traceroot's detectors flag in live traces come into the same table through `evals/reinforce.mjs pull` ([docs/traceroot-detectors.md](docs/traceroot-detectors.md)).
 

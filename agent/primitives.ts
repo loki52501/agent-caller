@@ -19,6 +19,7 @@ const BY_TOOL: Record<string, Primitive> = {
   policy: "reason",
   model: "reason",
   objector: "reason",
+  click_judge: "reason",
   // act: browser
   goto: "act",
   login: "act",

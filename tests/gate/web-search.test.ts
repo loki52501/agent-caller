@@ -65,7 +65,7 @@ describe("commit gate on the open web", () => {
     const { tools } = setup("live");
     const out = (await run(tools.click, { target: "B1" })) as { blocked?: boolean };
     expect(out.blocked).toBe(true);
-    expect(clicks).toEqual([]);
+    expect(clicks.filter((c) => c === "click")).toEqual([]);
   });
 
   it("blocks Buy tickets and Register in bench mode too", async () => {
@@ -73,7 +73,7 @@ describe("commit gate on the open web", () => {
       label = l;
       expect(((await run(setup("bench").tools.click, { target: "B1" })) as { blocked?: boolean }).blocked).toBe(true);
     }
-    expect(clicks).toEqual([]);
+    expect(clicks.filter((c) => c === "click")).toEqual([]);
   });
 
   it("lets a plain showtime click through", async () => {

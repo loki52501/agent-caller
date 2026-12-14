@@ -45,7 +45,7 @@ personal-agent-bench, 14 public tasks, one attempt per task, Codex on GPT-6.2 As
 | Plus 7 lessons from the failed checks | 71% | 86% |
 | Plus 11 lessons | 93% | 100% |
 
-Held-out: to be filled in after the 15:45 release, reported separately.
+Held-out (6 tasks released at 16:25, 1 attempt each, run once, no tuning): stock Codex baseline 83% trusted (5/6); our lessons agent 67% trusted (4/6). Both failed book-board-meeting (room_booked); the lessons agent also failed pay-contractor-usdc (sent_ok). So on the held-out tasks the lessons did not help and scored one task lower than the baseline. With 6 tasks and one attempt, one task is 17 points.
 
 The lessons were written from failures on the public tasks, so the public number can flatter us. The held-out number is the fair one.
 

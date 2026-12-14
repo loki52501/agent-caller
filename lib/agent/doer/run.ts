@@ -13,6 +13,7 @@ import { credentialBroker, hasCredentialChannel, sendToUser } from "../../trust/
 import { emptyMask } from "../../trust/credentials/mask";
 import { runGate } from "../gatekeeper/decide";
 import { modelObjector } from "../gatekeeper/objector";
+import { modelClickJudge } from "../gatekeeper/click-judge";
 import { pageSnapshot } from "../gatekeeper/snapshot";
 import { isBindable } from "../../trust/confirmers/chat";
 import { chatPoster } from "./chat";
@@ -89,6 +90,7 @@ export const runChore: RunChore = async (req, deps) => {
     // Bench (or DOER_REVIEW=1): an independent completion check may send the doer back once before it reports.
     if (req.mode === "bench" || process.env.DOER_REVIEW === "1")
       ctx.review = (claim) => reviewCompletion({ instruction: req.instruction, rules, notes: ctx.notes ?? [], actions: ctx.actions ?? [], ...claim });
+    if (req.mode !== "bench" && process.env.CLICK_JUDGE !== "off") ctx.judgeClick = modelClickJudge;
     const system = doerSystem({ rules, sites, lessons, mode: req.mode, ...(typeof (vault as { owner?: unknown }).owner === "string" ? { owner: (vault as { owner?: string }).owner } : {}) });
     let report: Report | undefined;
     const finalShot = (caption: string) => sendScreenshot(ctx, caption);
