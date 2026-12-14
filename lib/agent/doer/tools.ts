@@ -5,6 +5,7 @@ import { z } from "zod";
 import { notte } from "../../notte";
 import { observe as traced } from "../../tracing";
 import { readSeatMap, readSeatMapsAt } from "./seats";
+import { runHelpers, type HelperReport, type HelperTask } from "./helpers";
 import { judgeable, type ClickJudge } from "../gatekeeper/click-judge";
 import { makeIntent } from "../../trust/intent";
 import { checkReceipt } from "../../trust/receipt";
@@ -123,6 +124,17 @@ const MAX_SEARCHES = Math.max(1, Number(process.env.DOER_MAX_SEARCHES || 3));
 
 const GIVE_UP_PUSHBACK = "Not accepted yet: the chore is not finished. If the only thing missing is something the user alone can give (a login, a choice between options, their details, an approval), call finish again with needs_user and say exactly what you need. Otherwise keep going: a site that was awkward is not a reason to stop. Try another route now: a composed tool that fits (for flights, find_flights), the provider's own site from web_search results, or another search site. Read the page after each action and carry on until the chore is done or the gate decides.";
 
+/** The doer's tools for a helper's own context. Its gate refuses every payment, so a helper can never commit one. */
+function helperTools(hctx: DoerCtx): Record<string, { execute?: unknown }> {
+  const refuse = (async (intent: PaymentIntent) => ({ state: "refused", intent, reasons: ["helpers cannot pay"] })) as unknown as Gate;
+  return buildDoerTools(hctx, refuse) as unknown as Record<string, { execute?: unknown }>;
+}
+
+/** Helpers started by the talking agent itself, outside any chore: same helpers, same limits, reports as the tool's answer. */
+export function runLookupHelpers(parent: DoerCtx, tasks: HelperTask[]): Promise<HelperReport[]> {
+  return runHelpers(parent, tasks, helperTools);
+}
+
 export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
   const n = () => notte().sessions;
   const secrets = Object.values(ctx.vault.sites).map((s) => s.password).filter((p) => p.length >= 4).concat(searchKey() ?? []);
@@ -154,7 +166,7 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
         }, input),
       );
       await ctx.store.recordStep({ runId: ctx.req.runId, kind: "tool_call", persona: "doer", tool: name, input: scrub(input), output: out });
-      if (!["observe", "note", "find_pages", "find_seats", "compare_showtime_seats", "finish"].includes(name)) {
+      if (!["observe", "note", "find_pages", "find_seats", "compare_showtime_seats", "run_helpers", "finish"].includes(name)) {
         const o = out as Record<string, unknown> | undefined;
         const res = o?.blocked ? "BLOCKED" : o?.success === false || o?.ok === false || o?.error ? "failed" : String(o?.message ?? o?.state ?? o?.reply ?? "ok");
         (ctx.actions ??= []).push(`${name} ${JSON.stringify(scrub(input)).slice(0, 220)} -> ${res.slice(0, 120)}`);
@@ -310,6 +322,13 @@ export function buildDoerTools(ctx: DoerCtx, gate: Gate) {
     }),
     ...(ctx.req.mode !== "bench"
       ? {
+          run_helpers: tool({
+            description: "Hand out look-ups to helper agents that work at the same time. Each helper is its own AI with its own browser: it opens pages, reads them (seat maps included) and reports back. Use it when several things can be checked side by side: seats for several showtimes, the price of the same thing on several sites, several dates. Give each helper one exact task and, when you know it, the address to start at. Up to 4 helpers. Helpers only look: they cannot pay, book, sign in or submit. You get one report from each; then decide and act in your own browser.",
+            inputSchema: z.object({ helpers: z.array(z.object({ name: z.string().describe("short label, e.g. 6:30 PM show"), task: z.string().describe("exactly what to find out and report"), start_url: z.string().url().optional() })).min(1).max(4) }),
+            execute: step("run_helpers", async ({ helpers }: { helpers: Array<{ name: string; task: string; start_url?: string }> }): Promise<{ reports: HelperReport[] }> => ({
+              reports: await runHelpers(ctx, helpers.map((h) => ({ name: h.name, task: h.task, ...(h.start_url ? { startUrl: h.start_url } : {}) })), helperTools),
+            })),
+          }),
           compare_showtime_seats: tool({
             description: "Check seat availability for several showtimes (or dates, or flights) at the same time. Give the address of each one's seat-map page, up to 4, with a short name such as the time. Each opens in its own browser in parallel, so it takes as long as one. Returns, for each, the free seats in the row furthest back and how full the back rows are. Use it instead of opening the showtimes one after another. Read only.",
             inputSchema: z.object({ pages: z.array(z.object({ name: z.string().describe("e.g. 6:30 PM Dolby"), url: z.string().url() })).min(1).max(4) }),

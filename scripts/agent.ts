@@ -18,6 +18,8 @@ import { createVapiSignup } from "../channels/vapi-signup";
 import { createSmsInbound } from "../channels/sms-inbound";
 import type { Confirmer, ConverseDeps, PaymentIntent } from "../contracts/types";
 import { runChore } from "../lib/agent/doer/run";
+import { runLookupHelpers, type DoerCtx } from "../lib/agent/doer/tools";
+import { emptyMask } from "../lib/trust/credentials/mask";
 import { stopSession } from "../lib/notte";
 import { connectWallet, sharedWalletUser, walletStatus } from "../lib/agent/doer/card";
 import { createLinks } from "../agent/link";
@@ -473,6 +475,17 @@ async function status(userId: string) {
   return [running.length ? `Running now: ${running.join("; ")}.` : "Nothing is running.", waiting.length ? `Waiting in the queue: ${waiting.join("; ")}.` : "", `Most recent in the records: ${last}`].filter(Boolean).join(" ");
 }
 
+/** Helpers the talking agent starts itself. Recorded as a run of its own, so the console shows every helper's steps. */
+async function lookUp(userId: string, helpers: Array<{ name: string; task: string; startUrl?: string }>) {
+  const runId = `live-${Date.now()}-help`;
+  const req = { runId, userId, instruction: `Helpers: ${helpers.map((h) => `${h.name}: ${h.task}`).join(" | ")}`.slice(0, 600), workspaceDir: webWorkspace, mode: "live" as const };
+  await store.startRun(req, { channel: "agent" });
+  const parent = { req, sessionId: "", store, elements: new Map(), vault: { sites: {} }, mask: emptyMask(), siteUrls: {} } as unknown as DoerCtx;
+  const reports = await runLookupHelpers(parent, helpers).catch((e: Error) => [{ name: "helpers", answer: `The helpers failed: ${e.message}`, steps: 0, ok: false }]);
+  await store.finishRun({ runId, status: reports.some((r) => r.ok) ? "done" : "failed", summary: reports.map((r) => `${r.name}: ${r.answer}`).join(" | ").slice(0, 900), ruleChecks: [] } as never).catch(() => {});
+  return reports.map((r) => ({ name: r.name, answer: r.answer, ...("pageUrl" in r && r.pageUrl ? { pageUrl: r.pageUrl } : {}), ok: r.ok }));
+}
+
 /** What the talking model can do for one user, the same on chat and on calls. */
 function depsFor(userId: string): ConverseDeps {
   return {
@@ -488,6 +501,7 @@ function depsFor(userId: string): ConverseDeps {
       const r = await reach.intercept({ userId, text: answer });
       return r.consumed ? (r.reply ?? "Passed on to the chore.") : "No chore is waiting for an answer right now.";
     },
+    runHelpers: (helpers) => lookUp(userId, helpers),
     status: () => status(userId),
   };
 }

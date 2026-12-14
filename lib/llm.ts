@@ -17,3 +17,12 @@ export function model(role: Role = "doer") {
   }
   throw new Error(`Unknown LLM_PROVIDER "${provider}". Use "openai" or "anthropic", or add yours in lib/llm.ts.`);
 }
+
+/** The model the doer's helper agents run on: a fast one, since each helper does one small look-up. HELPER_MODEL overrides it. */
+export function helperModel() {
+  const { provider } = config.llm;
+  if (provider === "anthropic") return createAnthropic()(process.env.HELPER_MODEL || "claude-sonnet-5-5");
+  const baseURL = process.env.LLM_BASE_URL;
+  const name = process.env.HELPER_MODEL || "gpt-5.4-mini";
+  return baseURL ? createOpenAI({ baseURL, apiKey: process.env.LLM_API_KEY || process.env.OPENAI_API_KEY }).chat(name) : createOpenAI()(name);
+}

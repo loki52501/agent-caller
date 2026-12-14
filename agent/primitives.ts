@@ -15,6 +15,7 @@ const BY_TOOL: Record<string, Primitive> = {
   read_page: "observe",
   find_seats: "observe",
   compare_showtime_seats: "observe",
+  run_helpers: "observe",
   persona_inbox: "observe",
   status: "observe",
   // reason

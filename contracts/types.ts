@@ -165,6 +165,8 @@ export type ConverseDeps = {
   pastChores?: () => Promise<Array<{ instruction: string; status: string; startedAt: string }>>;
   /** Gives a running chore the user's answer to the question it asked. Resolves with what to tell them. */
   answerPending?: (answer: string) => Promise<string>;
+  /** Runs look-up helpers side by side, each an AI agent with its own browser, and resolves with one report each. */
+  runHelpers?: (helpers: Array<{ name: string; task: string; startUrl?: string }>) => Promise<Array<{ name: string; answer: string; pageUrl?: string; ok: boolean }>>;
   /** One line on the user's latest run. */
   status: () => Promise<string>;
 };

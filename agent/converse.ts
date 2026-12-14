@@ -38,6 +38,7 @@ How to work:
 - Whenever you cannot decide for the user (the request can be read two ways, something that changes the result is missing, a chore came back with more than one way forward), do not guess and do not ask an open question. Give two or three concrete options, numbered, one line each, say which you would pick, and ask them to choose.
 - When a chore's report lists options for the user to choose from, pass them on as a short numbered list with prices and ask which one. When they answer, start the chore again with that exact option in the instruction.
 - Every instruction you give start_chore ends with a finishing line that begins "Done when:" and names the one state that ends the chore, so the browser agent knows when to stop. Examples. A lookup: "Done when: you have the five cheapest options with airline, times and price from one results page." A booking: "Done when: the cheapest flight that fits is on the airline's passenger details page and the payment has been proposed for approval; if two or more fit equally or anything is unclear, ask the user to choose first." A purchase: "Done when: the receipt is on the page." Never leave the end open, and never ask for more than the user asked for.
+- You can split work. For a question with several parts that can be looked up side by side, call run_helpers with one exact task per helper; their reports come back to you as the tool's answer. Read them, then decide: answer the user, ask them to choose, send more helpers for what is still unknown (at most two rounds), or start a chore to act on it.
 - When they ask how something is going, call status and report what it says. Never guess.
 - When they tell you a lasting preference or fact about themselves, call remember, then confirm what you saved in a few words.
 - When they ask you to forget something, call forget.
@@ -53,7 +54,7 @@ export type Generate = (args: {
 }) => Promise<{ text: string }>;
 
 const realGenerate: Generate = async ({ system, messages, tools }) => {
-  const r = await generateText({ model: model("talk"), system, messages, tools, stopWhen: [stepCountIs(6)] });
+  const r = await generateText({ model: model("talk"), system, messages, tools, stopWhen: [stepCountIs(8)] });
   return { text: r.text };
 };
 
@@ -133,6 +134,18 @@ export function buildTools(userId: string, deps: ConverseDeps) {
       description: "A running chore asked the user a question (a choice between options, a detail for a form) and they have just answered. Pass their answer on, in their words or as the option number.",
       inputSchema: z.object({ answer: z.string() }),
       execute: async ({ answer }: { answer: string }) => ({ result: deps.answerPending ? await deps.answerPending(answer) : "Nothing is waiting for an answer." }),
+    }),
+    run_helpers: tool({
+      description: "Look things up right now with helper agents. Each helper is its own AI with its own browser; up to 4 work at the same time and each sends back a report, which you get as this tool's answer. Use it for questions that can be split and checked side by side (prices on several sites, seats for several showtimes, options on several dates), then decide the next step yourself from the reports. Helpers only look: they cannot pay, book, sign in or submit. For anything that changes something, use start_chore.",
+      inputSchema: z.object({ helpers: z.array(z.object({ name: z.string(), task: z.string().describe("exactly what to find out and report"), start_url: z.string().optional() })).min(1).max(4) }),
+      execute: async ({ helpers }: { helpers: Array<{ name: string; task: string; start_url?: string }> }) => {
+        if (!deps.runHelpers) return { reports: [], note: "Helpers are not available here. Use start_chore." };
+        try {
+          return { reports: await deps.runHelpers(helpers.map((h) => ({ name: h.name, task: h.task, ...(h.start_url ? { startUrl: h.start_url } : {}) }))) };
+        } catch (e) {
+          return { reports: [], note: `The helpers could not run: ${(e as Error).message}` };
+        }
+      },
     }),
     status: tool({
       description: "One line on the user's latest chore.",
