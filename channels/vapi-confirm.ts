@@ -13,6 +13,7 @@
 import { randomBytes } from "node:crypto";
 import http from "node:http";
 import type { ConfirmResult, Confirmer, PaymentIntent, Store } from "../contracts/types";
+import { modelFor, voiceProvider } from "../agent/model-settings";
 import { TURN_TAKING } from "./vapi-inbound";
 
 /**
@@ -151,8 +152,8 @@ export function createVapiConfirm(opts: VapiConfirmOptions) {
             maxDurationSeconds: 120,
             keypadInputPlan: { enabled: true, delimiters: ["#"], timeoutSeconds: 4 },
             model: {
-              provider: "openai",
-              model: "gpt-4.1",
+              provider: voiceProvider(),
+              model: modelFor("voice"),
               temperature: 0,
               messages: [
                 {
@@ -220,8 +221,8 @@ export function createVapiConfirm(opts: VapiConfirmOptions) {
           ...TURN_TAKING,
           maxDurationSeconds: 90,
           model: {
-            provider: "openai",
-            model: "gpt-4.1",
+            provider: voiceProvider(),
+            model: modelFor("voice"),
             temperature: 0,
             messages: [
               {

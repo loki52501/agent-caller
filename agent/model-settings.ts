@@ -11,7 +11,9 @@ export const ROLES: Role[] = ["talk", "doer", "voice"];
 const DEFAULTS: Record<Role, string> = {
   talk: process.env.LLM_MODEL_TALK || process.env.LLM_MODEL || "gpt-5.4",
   doer: process.env.LLM_MODEL || "gpt-5.4",
-  voice: process.env.LLM_MODEL_VOICE || "gpt-4.1",
+  // Phone calls run inside Vapi, which offers its own list of models. With Claude as the provider the newest it has
+  // is Sonnet 5.5 (it has no Opus 5.5), so that is the voice default.
+  voice: process.env.LLM_MODEL_VOICE || (process.env.LLM_PROVIDER === "anthropic" ? "claude-sonnet-5-5" : "gpt-4.1"),
 };
 
 const current: Record<Role, string> = { ...DEFAULTS };
@@ -44,3 +46,5 @@ export function modelFor(role: Role): string {
   return current[role];
 }
 export const modelDefaults = () => ({ ...DEFAULTS });
+/** The provider name Vapi wants for the voice model. */
+export const voiceProvider = (): "anthropic" | "openai" => (process.env.LLM_PROVIDER === "anthropic" ? "anthropic" : "openai");

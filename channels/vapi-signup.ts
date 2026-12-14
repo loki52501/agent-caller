@@ -10,6 +10,7 @@
 import { randomBytes } from "node:crypto";
 import type { Accounts } from "../accounts/service";
 import { RegistrationFailed } from "../accounts/service";
+import { modelFor, voiceProvider } from "../agent/model-settings";
 import { TURN_TAKING } from "./vapi-inbound";
 
 export type VapiSignupOptions = {
@@ -63,8 +64,8 @@ export function createVapiSignup(opts: VapiSignupOptions) {
       ...TURN_TAKING,
       maxDurationSeconds: 120,
       model: {
-        provider: "openai",
-        model: "gpt-4.1",
+        provider: voiceProvider(),
+        model: modelFor("voice"),
         temperature: 0,
         messages: [
           {
@@ -96,8 +97,8 @@ export function createVapiSignup(opts: VapiSignupOptions) {
           maxDurationSeconds: 300,
           keypadInputPlan: { enabled: true, delimiters: ["#"], timeoutSeconds: 4 },
           model: {
-            provider: "openai",
-            model: "gpt-4.1",
+            provider: voiceProvider(),
+            model: modelFor("voice"),
             temperature: 0,
             messages: [
               {
